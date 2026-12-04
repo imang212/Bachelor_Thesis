@@ -164,11 +164,7 @@ with self.lock:
 
 %Výpočet FPS je realizován průběžně během běhu pipeline na základě počtu zpracovaných snímků a uplynulého času:
 
-Pro průběžné sledování výkonnosti pipeline je přímo v~callback funkci implementován výpočet snímkové frekvence FPS podle vztahu:
-\[
-\text{FPS} = \frac{N_{\text{frames}}}{t}
-\]
-kde $N_{\text{frames}}$ představuje celkový počet zpracovaných snímků od spuštění měření a $t$ je uplynulý čas v~sekundách (ukázka~\ref{lst:fps_calc}).
+Pro průběžné sledování výkonnosti pipeline je přímo v~callback funkci implementován výpočet průměrné snímkové propustnosti \acs{FPS} podle vztahu definovaného v~sekci~\ref{sec:evaluation_methodology} jako podíl celkového počtu zpracovaných snímků od spuštění měření a~uplynulého času v~sekundách (ukázka~\ref{lst:fps_calc}).
 
 \newpage
 

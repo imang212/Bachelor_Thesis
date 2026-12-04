@@ -303,6 +303,7 @@ Klíčovým parametrem tohoto akcelerátoru je deklarovaný výpočetní výkon 
 Tato obrovská výpočetní propustnost spojená s~extrémní energetickou účinností neposkytuje pouze dostatek výkonu pro plynulý běh pokročilých modelů rodiny YOLO. Systému dodává takovou kapacitní rezervu, že dokáže inferenci vysoce paralelizovat. V~praxi to znamená, že systém může přijímat a vyhodnocovat obrazová data z~několika nezávislých videostreamů zcela naráz (například synchronní analýza \acs{RTSP} toků ze dvou různých IP kamer na křižovatce), aniž by došlo k~degradaci počtu zpracovaných snímků za sekundu (FPS)~\cite{hailo_alpr_2024, hailo_architecture_2026}. Tím se toto kompaktní hardwarové řešení stává vysoce škálovatelným nástrojem pro robustní a přesné sledování dopravy.
 
 \section{Metodika testování a evaluace}
+\label{sec:evaluation_methodology}
 Vyhodnocení kvality systémů pro detekci, sledování a počítání objektů představuje nedílnou součást návrhu a implementace řešení založených na počítačovém vidění. Cílem evaluace je objektivně posoudit spolehlivost navrženého systému a identifikovat jeho limity. V~oblasti dopravního monitorování je však důležité odlišit hodnocení samotného matematického modelu (zda správně detekuje obdélníky v~izolovaném snímku) od hodnocení celého systému jako funkčního celku (zda spolehlivě počítá vozidla v~čase)~\cite{szeliski_computer_vision, zhou_traffic_survey_2024}.
 
 \subsection{Metodika vyhodnocení detekce v~reálném prostředí}
