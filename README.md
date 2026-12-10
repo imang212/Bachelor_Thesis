@@ -7,6 +7,11 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 # Traffic Monitoring and Analysis System using Computer Vision
+
+> **Read the Thesis:**
+> [English Version (PDF)](thesis_text/Bachelor_Thesis_EN.pdf) |
+> [Czech Official Version (PDF)](thesis_text/Bachelor_Thesis_CS.pdf)
+
 **Automated real-time traffic monitoring and analysis using Edge AI (Raspberry Pi 5 + Hailo-8) and Computer Vision.**
 
 This repository contains the source code, container configurations, telemetry results, and LaTeX text for my Bachelor's thesis (*Systém pro monitorování a analýzu dopravy pomocí počítačového vidění*). The system processes live RTSP video streams directly at the network edge in compliance with GDPR (*Privacy by Design*) and transmits anonymized vehicle metadata via MQTT to a PostgreSQL database, FastAPI backend, and Streamlit dashboard.
