@@ -1,0 +1,378 @@
+\chapter{Theoretical Background}
+% udělat popisek teoretické části, metody, co tam máme všechno.
+This chapter summarizes the theoretical foundations and key methods required for the design and implementation of an automated traffic monitoring system. The opening sections examine the principles of Multiple Object Tracking (\acs{MOT}), state prediction using the Kalman filter, and spatial vehicle counting methods utilizing Regions of Interest (\acs{ROI}). The subsequent part covers image data preprocessing and the evolution of deep Convolutional Neural Networks (\acs{CNN}) for real-time one-stage object detection, with primary emphasis placed on the \acs{YOLO} architecture family and a comparison of its size variants. The final sections place these algorithms into the context of modern intelligent transportation systems, explain the principles of Edge Artificial Intelligence (\acs{Edge AI}) using hardware accelerators (\acs{NPU}), define exact mathematical metrics for accuracy evaluation, and outline the legislative requirements for privacy protection under the \acs{GDPR}.
+
+\section{Object Tracking and Counting}
+Object tracking in image sequences and video represents a crucial extension built upon object detection itself. While detection enables the localization and classification of objects within individual isolated frames, tracking ensures their consistent identification over time. This capability is particularly essential in traffic applications, where comprehensive analysis requires following the continuous movement of vehicles, determining their trajectories and speeds, or measuring the exact number of passages through a given road segment~\cite{szeliski_computer_vision, zhou_traffic_survey_2024}.
+
+\subsection{Multiple Object Tracking (MOT)}
+Multiple Object Tracking (\acs{MOT}) deals with the simultaneous tracking of a larger number of dynamic objects within a scene. Its primary objective is to assign unique and temporally consistent identifiers (Unique \acs{ID}) to each object upon its first appearance in the scene. This identifier is subsequently maintained throughout the entity's presence in the observed sequence, enabling the association of detections across consecutive frames and the reconstruction of the object's trajectory over time. In traffic monitoring systems, MOT is applied primarily in traffic flow analysis, traffic density estimation, anomaly detection, or tracking the movement of vehicles and pedestrians at complex intersections~\cite{zhou_traffic_survey_2024}.
+
+In most modern architectures, this process is realized using the ``Tracking-by-Detection'' paradigm. First, the system identifies objects in each frame using a convolutional detection model and subsequently associates these detections across consecutive frames based on a combination of spatial, temporal, and appearance features. Proper management of these identifiers is critical for downstream tasks, such as statistical object counting or advanced behavioral analysis~\cite{szeliski_computer_vision}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\textwidth]{images/own_tracking.png}
+    \caption{Example of multiple object tracking of vehicles with assigned temporally consistent identifiers (author's own processing, Hailo-8 accelerator).}
+    \label{fig:own_tracking}
+\end{figure}
+
+As illustrated in Figure~\ref{fig:own_tracking}, the implemented system enables stable real-time tracking of multiple objects, with each vehicle retaining its unique identifier as it moves across the monitored scene.
+
+\subsection{Object Tracking Algorithms}
+Among the most widely used and efficient approaches for real-time object tracking are the SORT and DeepSORT algorithms. These methods are favored primarily for their low computational complexity, high throughput, and straightforward integration with modern detection models such as the YOLO family~\cite{redmon_yolo_2016}.
+
+\subsubsection{SORT}
+The \acs{SORT} (Simple Online and Realtime Tracking) algorithm is built upon a combination of two core components: the Kalman filter\footnote{The Kalman filter is a recursive mathematical algorithm that estimates the current state and predicts the future state of a dynamic system (such as the position, direction, and velocity of a moving vehicle) from a series of imprecise and noisy measurements (in this case, historical camera detections).} and the Hungarian algorithm for data association. The Kalman filter serves to predict the future position of an object in the subsequent frame based on a linear motion model. The state of each tracked object is defined as a vector comprising the center coordinates of the bounding box, its area (scale), aspect ratio, and their respective rates of change over time.
+
+Once fresh detections are obtained in a new frame, the Hungarian algorithm solves the optimization problem of assigning predicted positions to actual new detections. The overlap of bounding boxes, expressed via the \acs{IoU} (Intersection over Union) metric, is used as the cost function (distance metric). Thanks to this mathematical simplicity, SORT achieves extremely high processing speeds; however, its major drawback is instability during prolonged object occlusions, where the absence of visual information frequently leads to track loss and ID assignment failures~\cite{SORT_original_2016}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{images/originals/sort_algorithm_principe.png}
+    \caption{Overall overview and operating principle of the SORT tracking algorithm (adapted from~\cite[p.~5]{pereira2022sort}).}
+    \label{fig:sort_overview}
+\end{figure}
+
+Figure~\ref{fig:sort_overview} illustrates the complete processing pipeline of the SORT algorithm~\cite{SORT_original_2016}, which executes independently for every new image frame. According to the block diagram, the entire process can be logically divided into three consecutive phases:
+
+\begin{enumerate}
+    \item \textbf{KF Estimation:} This part of the diagram represents the system's memory. Based on the previous state (\textit{Previous state}), the algorithm performs a mathematical prediction (\textit{Kalman Filter Prediction}), yielding the estimated position of tracked objects at the current time step (\textit{State Prediction}).
+    \item \textbf{Data Association:} This block receives both the predicted positions from the Kalman filter and newly obtained detections from the YOLO model. The assignment matrix (\textit{Assignment Matrix}) optimally pairs these two inputs using the IoU metric. This produces three possible outcomes: successfully paired measurements (\textit{Matched Measurements}), new detections without prior history (\textit{Unmatched Measurements}), and existing tracks for which no new detection was found (\textit{Unmatched Tracks}).
+    \item \textbf{Track Management:} In the final phase, the system acts upon the association results. Matched measurements update the Kalman filter and are retained in the active track pool (\textit{Tracks}). Unmatched measurements, typically representing newly arriving vehicles, initialize new tracks (\textit{Track Initialization}). Unmatched tracks—vehicles that have likely left the scene—are removed from the system once predefined conditions are met (\textit{Track Removal}). Valid tracks are subsequently passed to the final output (\textit{Output}).
+\end{enumerate}
+
+\subsubsection{DeepSORT}
+The \acs{DeepSORT} (Deep Simple Online and Realtime Tracking) algorithm emerged as a direct response to the weaknesses of the original SORT algorithm in complex and crowded scenes. It extends purely geometric and spatial assignment by integrating deep convolutional neural networks trained to extract visual appearance features (deep appearance descriptors). For each detected object, a characteristic feature vector (embedding) representing its visual identity is generated.
+
+During data association, DeepSORT combines two complementary distance metrics:
+\begin{itemize}
+    \item \textbf{Mahalanobis distance (motion consistency):} A statistical distance measure that quantifies how far a new detection lies from the position predicted by the Kalman filter, taking into account the uncertainty (covariance matrix) of the state estimate. It serves to filter out physically implausible jumps in vehicle position.
+    \item \textbf{Cosine distance (visual similarity):} A metric evaluating the angular similarity between normalized appearance feature vectors (embeddings) extracted by the convolutional network. It ranges from 0 (identical appearance) to 2 (completely dissimilar appearance) and enables re-identifying the same vehicle even after prolonged occlusion, where motion prediction alone fails.
+\end{itemize}
+
+These cues are integrated via a matching cascade. This combined approach dramatically increases tracking robustness in dense traffic where frequent mutual occlusions occur, and demonstrably minimizes identity switch errors (\textit{ID switches})~\cite{wojke_deepsort_2017}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{images/originals/DeepSORT_algortitm_principe.png}
+    \caption{Block diagram of the DeepSORT tracking algorithm architecture and its decision steps (adapted from~\cite[p.~7]{pereira2022sort}).}
+    \label{fig:deepsort_overview}
+\end{figure}
+
+Figure~\ref{fig:deepsort_overview} details the architecture and data flow of the DeepSORT algorithm. According to the block diagram, the process can be divided into the following key phases executed on each incoming frame:
+
+\begin{enumerate}
+    \item \textbf{Feature Extraction and Position Prediction:} The input image (\textit{Raw Input Image}) is first processed by the object detector to obtain image crops of individual vehicles (\textit{Image Crop}). These crops are then fed into a convolutional neural network (\textit{CNN Feature Extractor}), which extracts unique visual features. Concurrently, the estimation module (\textit{KF Estimation}) performs a mathematical prediction of future positions using the Kalman filter (\textit{Kalman Filter Prediction}).
+    
+    \item \textbf{Data Association:} This central module combines new measurements enriched with visual features (\textit{Measurements}) and confirmed tracks from previous frames (\textit{Confirmed Tracks}). A key innovation over the original SORT algorithm is the matching cascade (\textit{Matching Cascade}), which prioritizes visual similarity. Objects and measurements that the cascade cannot associate (\textit{Unmatched Tracks} and \textit{Unmatched Measurements}) are routed to a standard assignment matrix (\textit{Assignment Matrix}), which acts as a fallback using spatial overlap.
+    
+    \item \textbf{Track Management and Update:} The outputs from data association branch into three paths. Successfully paired measurements (\textit{Matched Measurements}) immediately update the Kalman filter (\textit{Kalman Filter Update}). Newly detected vehicles with no prior history (\textit{Unmatched Measurements}) initiate new, tentative tracks (\textit{Tentative Track Initialization}). Track management then evaluates the entire pool of active records (\textit{Tracks}). Vehicles that remain undetected over an extended period and meet deletion criteria (\textit{Deletion Conditions}) are purged from the system (\textit{Track Removal}). Tracks satisfying output criteria (\textit{Output Conditions}) are passed to the final output as coordinates and unique identifiers (\textit{Output}).
+\end{enumerate}
+
+\subsubsection{ByteTrack}
+The ByteTrack algorithm represents a modern extension of SORT that addresses track loss during partial vehicle occlusions without requiring computationally expensive appearance feature extraction via a convolutional network as in DeepSORT. Whereas traditional approaches discard detection boxes whose confidence score falls below a set threshold, ByteTrack introduces a two-stage association process. In the first stage, it matches existing tracks with high-confidence detections above the threshold; in the second stage, it associates remaining unmatched tracks with lower-confidence detections (which have reduced confidence due to temporary occlusion by another vehicle or heavy snowfall). Owing to the absence of an auxiliary neural network, ByteTrack achieves high frame throughput (\acs{FPS}) in real time~\cite{zhang_bytetrack_2022}.
+
+\subsection{Object Counting Methods}
+Automated counting of objects in traffic flows builds directly upon the outputs obtained from \acs{MOT}. Rather than simply accumulating detections across isolated frames—which would lead to massive overcounting (e.g., repeatedly counting the same stationary or slow-moving vehicle)—spatiotemporal trajectory analysis of uniquely identified objects is employed~\cite{zhou_traffic_survey_2024}.
+
+In practice, two primary conceptual approaches are used for automated counting and categorization:
+\begin{itemize}
+    \item \textbf{Virtual Line:} The most widespread and computationally lightweight method for counting vehicles in specific lanes or directions. A line segment acting as a detection gate is defined in image space. At each step, the system checks whether the trajectory vector of a given object (typically represented by the center or bottom-center point of its bounding box) has intersected this line. Upon detecting an intersection, the counter for the corresponding travel direction is incremented. This approach is highly effective for determining instantaneous traffic intensity on linear road segments~\cite{zhou_traffic_survey_2024}.
+    \item \textbf{Region of Interest (\acs{ROI}):} An alternative approach involving the definition of a closed polygonal or rectangular zone directly within the digital image. A tracked object is registered and statistically counted either upon entering or exiting this defined region. This principle is utilized primarily in scenarios requiring monitoring of total occupancy within a designated space (e.g., intersection areas, turning lanes, or parking lots) or analyzing average vehicle dwell time within a given segment~\cite{szeliski_computer_vision, zhou_traffic_survey_2024}.
+\end{itemize}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{images/own_objects_tracking.png}
+    \caption{Definition of an analytical Region of Interest (ROI) using a polygon in the practical implementation of the tracking system (author's own processing, Hailo-8 accelerator).}
+    \label{fig:own_roi_polygon}
+\end{figure}
+
+As shown in Figure~\ref{fig:own_roi_polygon}, while a simple virtual line often suffices on straight road sections, more complex traffic nodes such as roundabouts require a more robust approach. Within the presented implementation, the Region of Interest (ROI) is therefore defined as an irregular $n$-gon (polygon). This geometric shape is constructed in the system using an exact set of 2D coordinates (vertices) defined in the image space of the preprocessed frame.
+
+The counting and trajectory evaluation process is subsequently based on continuous spatial intersection computation. In every frame, the system extracts the positions of tracked objects, typically represented by the center point (centroid) of their bounding boxes. Once the evaluation algorithm detects that this reference point lies directly inside the defined polygonal zone (which mathematically corresponds to the Point-in-Polygon problem), the vehicle is immediately counted toward the overall traffic statistics. This moment is illustrated in the figure for the object with identifier 17. This area-based approach significantly eliminates errors associated with boundary detection inaccuracies and enables reliable counting even along curved and overlapping trajectories.
+
+\section{Computer Vision for Traffic Analysis}
+
+In modern intelligent transportation systems, computer vision\footnote{\textbf{Computer Vision} is an interdisciplinary field of computer science and artificial intelligence concerned with the automated processing and analysis of static images or video sequences to extract relevant semantic information from visual inputs~\cite{szeliski_computer_vision}.} is utilized primarily in traffic surveillance, proactive traffic management, and automated road capacity analysis. Camera systems enable continuous monitoring of traffic flows, anomaly detection, and identification of specific vehicles and their license plates~\cite{szeliski_computer_vision, zhou_traffic_survey_2024}.
+
+\subsection{Image Preprocessing}
+Image preprocessing represents an essential preparatory step prior to applying detection models. Its goal is to improve input data quality, suppress digital noise, and optimize overall computational load. 
+
+In traffic applications, raw video footage from a camera is often computationally too large and contains substantial amounts of irrelevant information (e.g., sky, surrounding buildings, sidewalks). The first logical step is therefore defining a Region of Interest (ROI). Software cropping or applying a mask ensures that the system analyzes only the roadway itself. This not only radically reduces the volume of processed data, but also eliminates false detections such as parked vehicles outside the intersection's field of view.
+
+Subsequently, the adjusted image must be transformed into the exact format strictly required by the neural network architecture. This primarily involves \textbf{resizing} to a fixed resolution (typically $640 \times 640$~px). To prevent aspect ratio distortion during resizing—which would degrade the network's ability to recognize vehicle shapes and proportions—a technique known as \textit{letterboxing} is commonly used. It scales the image proportionally and pads the remaining border areas with a neutral color.
+
+The final routine phase is \textbf{color normalization}. Individual pixel values, which standardly take integer values from 0 to 255, are converted into floating-point numbers in the interval $[0.0, 1.0]$. This step stabilizes and significantly accelerates mathematical operations (matrix multiplications) inside the artificial neural network~\cite{szeliski_computer_vision}. Despite this thorough data optimization, image analysis remains computationally demanding, representing the primary challenge when deploying on edge devices.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{images/preprocessing_gstreamer_final.jpg}
+    \caption{Example of two-stage Region of Interest delineation: hardware crop on the left and software analytical zone on the right (author's own processing).}
+    \label{fig:image_preprocessing}
+\end{figure}
+
+As shown in Figure~\ref{fig:image_preprocessing}, image stream preprocessing plays a key role in optimizing the entire system. Instead of computationally heavier methods (such as padding black bars in letterboxing), the proposed system employs direct spatial image cropping (\textit{crop}). The left side of the figure depicts the source frame, which was first scaled within the pipeline to a resolution of $1280 \times 720$~pixels. The red square precisely delineates the boundaries of the hardware crop, defined by the top-left corner coordinates $x = 200$~px (left offset) and $y = 80$~px (top offset) with a fixed width and height of 640~pixels.
+
+The right side represents the physically cropped square, whose dimensions ($640 \times 640$~px) natively match the input layer requirements of the YOLO model. It is important to emphasize that this hardware crop serves solely for image data preparation prior to model inference. The analytical Region of Interest (ROI) itself, which determines where vehicle detection and counting actually occur, is defined afterward. On the right side of the figure, this application logic is visualized by the green rectangle. Its position and dimensions are referenced in the application code relative to the top-left corner of the preprocessed output ($640 \times 640$~px) using four parameters: coordinates $x = 96$~px and $y = 544$~px (indicated by green arrows) specify the horizontal and vertical offsets of the ROI's top-left corner, while parameters $w = 224$~px (width) and $h = 90$~px (height) define the dimensions of the rectangle itself. Separating these two stages feeds a cleaner data stream devoid of irrelevant surroundings into the neural network while preserving full spatial flexibility in the analytics layer.
+
+\subsection{Fundamental Computer Vision Tasks}
+Within traffic analysis and intelligent transportation infrastructure design, computer vision relies on three fundamental, closely coupled tasks:
+
+\begin{itemize}
+    \item \textbf{Object Detection:} Focuses on localizing objects within an image. The output of this task typically consists of bounding boxes delineating the spatial positions of detected entities. In traffic applications, this primarily involves detecting vehicles, pedestrians, or cyclists.
+    \item \textbf{Object Classification:} Represents the task of assigning a predefined class label to a detected object based on its visual characteristics. In practice, it is used, for example, to distinguish whether a detected vehicle is a passenger car, a truck, or a bus~\cite{szeliski_computer_vision}.
+    \item \textbf{Object Tracking:} Enables analyzing the motion of detected and classified objects across consecutive frames of a video sequence. It serves for trajectory estimation, direction prediction, and velocity calculation~\cite{zhou_traffic_survey_2024}.
+\end{itemize}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{images/tracking_grid_final.png}
+    \caption{Temporal sequence of four frames demonstrating continuous object tracking and position evaluation relative to the defined ROI zone. The system successfully maintains the \acs{ID} of a passing vehicle and dynamically registers new vehicles (author's own processing, GPU inference).}
+    \label{fig:object_tracking_example}
+\end{figure}
+
+As clearly demonstrated in Figure~\ref{fig:object_tracking_example}, coupling detection and tracking allows the system to assign unique identifiers (\acs{ID}) to individual vehicles and monitor them continuously over time. The figure captures a sequence of four consecutive snapshots spaced at a fixed interval of 30~frames (frames 300, 330, 360, and 390). Given that the source video is processed at 20~frames per second (FPS), the time step between each displayed sub-image corresponds to exactly 1.5~seconds of real time (the entire grid thus spans a 4.5-second segment of traffic flow). For every detected vehicle, the system continuously computes the center point (centroid) of its bounding box. A key analytical condition is that a vehicle is actively included in passage statistics only when this computed centroid physically lies inside the defined Region of Interest (yellow ROI rectangle).
+
+Smooth passage and tracking reliability are demonstrably illustrated by the passenger car labeled \textit{car ID:61}. This vehicle is captured inside the monitored ROI zone in frame 330, and 1.5~seconds later (frame 360), despite moving across the intersection, the system successfully retains its original ID. The grid also clearly shows how the algorithm dynamically responds to vehicle turnover in the scene. Whereas in the first frame (300) a preceding vehicle with ID~35 traverses the zone, in the final frame (390) another car enters the ROI from the left, to which the system immediately and correctly assigns a new, previously unused ID~109. This holistic approach, combining strict spatial confinement via an analytical zone with consistent cross-frame identity tracking, is essential in traffic applications to prevent false duplicate counting of the same object.
+
+\section{Overview of Detection Models}
+In recent years, the field of object detection has been dominated by deep Convolutional Neural Network (\acs{CNN}) architectures. For deployment on computationally constrained edge devices, models from the SSD and YOLO families—belonging to the category of one-stage detectors—have historically proven most effective. These models process an image in a single forward pass through the network, thereby meeting the stringent low-latency requirements outlined above.
+
+The \acs{SSD} (Single Shot MultiBox Detector) architecture detects objects by utilizing a dense set of predefined anchor boxes with varying aspect ratios and scales. Predictions are generated across multiple feature maps of different resolutions simultaneously, theoretically enabling the model to better capture objects of widely varying sizes~\cite{szeliski_computer_vision}.
+
+
+\subsection{The YOLO Model}
+Although SSD achieves stable accuracy, a true revolution in computational efficiency was brought about by the \acs{YOLO} (You Only Look Once) architecture, which fundamentally transformed the approach to computer vision. Rather than relying on two-stage region proposal generation (as in older \acs{R-CNN}, Region-based Convolutional Neural Network architectures), YOLO formulates object detection as a single, end-to-end regression problem~\cite{redmon_yolo_2016}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{images/originals/yolo_v1_diagram.png}
+    \caption{Fundamental detection principle of the YOLO model utilizing image grid division (taken from~\cite[p.~2]{redmon_yolo_2016}).}
+    \label{fig:detection_principe}
+\end{figure}
+
+As illustrated in Figure~\ref{fig:detection_principe}, the input image is first virtually divided into an $S \times S$ grid. If the center of a target object falls geometrically within a specific grid cell, that cell becomes responsible for detecting it. Each grid cell subsequently predicts a fixed number $B$ of bounding boxes, confidence scores for those boxes, and class probabilities across $C$ distinct classes. The complete network output is thus elegantly encoded into a single tensor of dimensions $S \times S \times (B \cdot 5 + C)$.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{images/yolo_model_conv.png}
+    \caption{Internal architecture of the YOLO model illustrating the sequence of convolutional and fully connected layers (taken from~\cite[p.~3]{redmon_yolo_2016}).}
+    \label{fig:yolo_arch}
+\end{figure}
+
+Figure~\ref{fig:yolo_arch} details the layer topology of the original YOLO model, whose architecture was directly inspired by GoogLeNet\footnote{GoogLeNet (also known as Inception v1) is a groundbreaking deep convolutional neural network architecture developed by Google that won the ImageNet Large Scale Visual Recognition Challenge (ILSVRC) in 2014. It is characterized by exceptionally high computational efficiency~\cite{szeliski_computer_vision, redmon_yolo_2016}.}. At its input, the network accepts an image with an exact resolution of $448 \times 448$~pixels. The network itself comprises 24 convolutional layers\footnote{In computer vision, convolution represents a mathematical operation in which a small matrix of weights, known as a filter or kernel, is applied to an image (or feature map). This filter systematically slides across the image, extracting key visual features ranging from simple edges to complex vehicle shapes~\cite{szeliski_computer_vision}.} responsible for progressive, deep extraction of visual features from the image. These are followed by 2 fully connected layers that aggregate the extracted features and generate the final prediction tensor of dimensions $7 \times 7 \times 30$.
+
+A key architectural innovation is the inclusion of alternating $1 \times 1$ reduction convolutional layers. These layers act as informational bottlenecks—effectively reducing the feature space dimensionality from preceding layers, thereby drastically cutting the number of required mathematical operations without substantial loss of contextual information.
+
+For accurate object detection, modern variants of the YOLO family are standardly trained and evaluated on the extensive \acs{COCO}\footnote{List of the 80 object classes in the COCO dataset: \url{https://docs.ultralytics.com/datasets/detect/coco/}.} (Common Objects in Context) dataset~\cite{lin_coco_2014}. This dataset contains hundreds of thousands of densely annotated real-world images and defines 80 fundamental object classes, providing the detection model with a highly robust baseline for reliably recognizing diverse road traffic participants (passenger cars, buses, trucks, or pedestrians).
+
+\subsection{Architecture and Variant Scaling of the YOLOv8 Model}
+A significant architectural leap was introduced by the YOLOv8 model generation developed by Ultralytics~\cite{terven_yolo_review_2023, ultralytics_yolov8_docs}. Compared to earlier generations, YOLOv8 abandons predefined anchor boxes and adopts fully anchor-free detection, directly predicting the object center and its distances to the bounding box edges. Furthermore, the detection head is decoupled into two independent branches: one dedicated exclusively to class prediction using Binary Cross-Entropy (BCE), and the other to spatial coordinate and box shape regression using Complete IoU (CIoU) and Distribution Focal Loss (DFL). In the backbone and neck, the older C3 convolutional block was replaced by the new C2f building module (CSP Bottleneck with 2 convolutions, derived from the Cross Stage Partial topology), which splits and recombines feature maps to ensure richer gradient flow while maintaining low computational overhead~\cite{terven_yolo_review_2023}. The internal interconnection of the Backbone, Neck, and anchor-free Head is depicted in detail in Figure~\ref{fig:yolov8_arch}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1.0\textwidth]{images/yolov8m_architecture.png}
+    \caption{Detailed architectural diagram of the YOLOv8 model showing the Backbone, Neck, detection Head, and the internal structure of the C2f, SPPF, and Bottleneck modules (taken from~\cite{terven_yolo_review_2023}).}
+    \label{fig:yolov8_arch}
+\end{figure}
+
+To enable deploying the same architecture across both ultra-low-power microcomputers and high-performance cloud servers, the YOLOv8 family is divided into five size variants: Nano (\texttt{n}), Small (\texttt{s}), Medium (\texttt{m}), Large (\texttt{l}), and Extra Large (\texttt{x})~\cite{ultralytics_yolov8_docs}. All variants share an identical macro-architecture—the same sequence of convolutional layers, C2f blocks, and the multi-scale Spatial Pyramid Pooling -- Fast (SPPF) aggregation layer—but differ in the values of three compound scaling constants~\cite{terven_yolo_review_2023, ultralytics_yolov8_docs}:
+\begin{itemize}
+    \item \textbf{Depth multiplier ($d$, \texttt{depth\_multiple}):} Determines how many times internal residual blocks (\textit{Bottleneck}) are repeated inside each C2f module. This directly governs the total layer count of the neural network: the smaller models \texttt{YOLOv8n} and \texttt{YOLOv8s} ($d=0.33$) comprise \textbf{225 layers} in the unfused computational graph (168 layers after convolution and batch normalization fusion during inference), the medium model \texttt{YOLOv8m} ($d=0.67$) contains \textbf{295 layers} (218 fused), and the largest models \texttt{YOLOv8l} and \texttt{YOLOv8x} ($d=1.00$) reach a depth of \textbf{365 layers} (268 fused).
+    \item \textbf{Width multiplier ($w$, \texttt{width\_multiple}):} Scales the number of convolutional filters (output channels) in each network layer, ranging from $w=0.25$ (variant \texttt{n}) up to $w=1.25$ (variant \texttt{x}). Increasing network width quadratically increases both trainable parameter count and computational demand (\acs{GFLOPs}).
+    \item \textbf{Maximum channel count ($c_{\max}$, \texttt{max\_channels}):} Caps the upper limit of channels in the deepest network layers (1,024 channels for \texttt{n}/\texttt{s}, 768 for \texttt{m}, and 512 for \texttt{l}/\texttt{x}) to prevent disproportionate memory footprint growth in deeper models.
+\end{itemize}
+
+A comparison of all five variants at an input resolution of $640 \times 640$~pixels on the COCO val2017 benchmark dataset is summarized in Table~\ref{tab:yolov8_variants}.
+
+\begin{table}[H]
+    \centering
+    \small\renewcommand{\arraystretch}{1.2}
+    \setlength{\tabcolsep}{3pt}
+    \begin{tabular}{|l|c|c|c|c|c|c|}
+        \hline
+        \textbf{Variant} & \textbf{Depth ($d$)} & \textbf{Width ($w$)} & \textbf{Layers (fused)} & \textbf{Parameters} & \textbf{FLOPs} & \textbf{$\text{mAP}_{50-95}$} \\ \hline
+        \textbf{YOLOv8n} & 0.33 & 0.25 & 225 (168) & 3.2~M & 8.7~GFLOPs & 37.3~\% \\ \hline
+        \textbf{YOLOv8s} & 0.33 & 0.50 & 225 (168) & 11.2~M & 28.6~GFLOPs & 44.9~\% \\ \hline
+        \textbf{YOLOv8m} & 0.67 & 0.75 & 295 (218) & 25.9~M & 78.9~GFLOPs & 50.2~\% \\ \hline
+        \textbf{YOLOv8l} & 1.00 & 1.00 & 365 (268) & 43.7~M & 165.2~GFLOPs & 52.9~\% \\ \hline
+        \textbf{YOLOv8x} & 1.00 & 1.25 & 365 (268) & 68.2~M & 257.8~GFLOPs & 53.9~\% \\ \hline
+    \end{tabular}
+    \caption{Theoretical comparison of architecture and parameters across YOLOv8 model variants at $640 \times 640$~px input resolution on the COCO val2017 dataset~\cite{terven_yolo_review_2023, ultralytics_yolov8_docs}.}
+    \label{tab:yolov8_variants}
+\end{table}
+
+As follows from Table~\ref{tab:yolov8_variants}, transitioning from the smallest variant \texttt{YOLOv8n} to the medium variant \textbf{\texttt{YOLOv8m}} (selected for implementation on the Hailo-8 accelerator in this thesis) yields a substantial jump in detection accuracy $\text{\acs{mAP}}_{50-95}$ from 37.3~\% to 50.2~\% due to deeper feature extraction across 295 layers. Conversely, scaling up further to variants \texttt{l} and \texttt{x} brings only marginal accuracy gains (2.7 to 3.7 percentage points) at the cost of a two- to threefold increase in computational complexity (\acs{GFLOPs}), which is inefficient for memory-constrained edge devices.
+
+\section{Traffic Monitoring Systems}
+Traffic monitoring constitutes a key component of modern intelligent transportation systems. Its primary objective is the continuous acquisition of traffic flow information, such as traffic volume, average vehicle speed, congestion detection, or the occurrence of anomalous traffic events. This aggregated information is subsequently utilized for active traffic control, strategic urban infrastructure planning, and enhancing overall road safety~\cite{zhou_traffic_survey_2024}.
+
+\subsection{Traditional Traffic Monitoring Methods}
+Traditional traffic monitoring methods have historically relied predominantly on physical contact sensors or manual data collection. While their main advantages include relatively straightforward deployment and long-term field validation, their major drawbacks are limited flexibility, inability to provide deeper contextual data, and high installation and maintenance costs:
+\begin{itemize}
+    \item \textbf{Manual Traffic Counting:} One of the oldest methods, in which passing vehicles are recorded by a human observer. This approach is extremely time- and labor-intensive, prone to fatigue-induced human errors, and entirely unsuitable for continuous long-term traffic monitoring~\cite{zhou_traffic_survey_2024}.
+    \item \textbf{Inductive Loops:} A widely deployed technology embedded directly into the road pavement that detects the presence of a vehicle's metallic chassis via changes in an electromagnetic field. Although it provides relatively reliable data on simple vehicle passages, installation requires destructive roadwork that disrupts traffic, and the loops themselves suffer rapid wear due to heavy loads and weather conditions~\cite{zhou_traffic_survey_2024}.
+    \item \textbf{Radar and LiDAR Sensors:} Devices extensively used for speed and distance monitoring. These technologies achieve high accuracy even under poor visibility; however, their disadvantages include high acquisition costs and limited capability for fine-grained visual classification of object types (e.g., difficulty distinguishing between a small motorcycle and a pedestrian)~\cite{zhou_traffic_survey_2024}.
+\end{itemize}
+
+% pridat obrazek tuzka papir, mobil s kategoriema
+\subsection{Modern Camera Systems}
+With the rapid evolution of computer vision and the availability of high computational performance, camera systems based on image data analysis are increasingly being adopted in transport infrastructure. Unlike one-dimensional data from inductive loops, camera systems extract rich, multidimensional information about the entire traffic scene from a single device, including exact vehicle types, trajectories, and anomalous road user behavior~\cite{szeliski_computer_vision}.
+
+The primary advantages of these systems include high flexibility (modifying the monitored area often requires only software reconfiguration of virtual lines rather than excavating the roadway) and the ability to use a single camera to run multiple analytical tasks in parallel. Conversely, the limitations of camera systems stem from input image quality. Detection and tracking algorithm performance can be adversely affected by abrupt lighting changes, inclement weather (fog, heavy rain or snow), and mutual visual occlusions of objects in the scene—factors that pose particular challenges in dense urban traffic~\cite{zhou_traffic_survey_2024}.
+
+\subsubsection{Input Devices for Camera Systems}
+To ensure high-quality visual input critical for computer vision algorithms, modern \acs{Edge AI} systems primarily utilize two types of imaging devices that directly reflect both prototyping and real-world deployment needs in traffic infrastructure:
+
+\begin{itemize}
+    \item \textbf{IP Cameras:} Represent the current standard in Smart City deployments. These devices not only capture images but also digitally encode and transmit them over a computer network (most commonly via \acs{RTSP} or \acs{ONVIF} protocols). Their major advantages are straightforward integration into existing network infrastructure and single-cable power delivery via Power over Ethernet (\acs{PoE}). For edge detection tasks, \acs{IP} cameras provide a reliable, stable data stream from which the system extracts individual frames in real time for inference.
+    \item \textbf{Direct-Interface Camera Modules (e.g., Sony IMX sensors):} Compact camera modules designed for direct hardware connection to single-board computers (such as the Raspberry Pi platform) via the high-speed MIPI CSI bus. Their primary advantage is minimal latency, as raw image data travels directly from the sensor into the computing device's memory without network encoding or decoding overhead. These sensors serve as a highly effective tool for prototyping and autonomous deployment of analytical nodes without requiring complex local network infrastructure.
+\end{itemize}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.5\textwidth]{images/traffic_camera.jpg}
+    \caption{Typical mounting of surveillance IP cameras on an infrastructure pole. This non-invasive solution provides a stable video stream for subsequent detection and inference on edge devices (taken from~\cite{zdroj_kamera}).}
+    \label{fig:traffic_camera}
+\end{figure}
+
+\subsection{Existing Solutions and Projects}
+A wide range of commercial and research solutions for traffic monitoring currently exists on the market. From an architectural standpoint, most of these systems can be divided into two main branches:
+\begin{itemize}
+    \item \textbf{Centralized Cloud Solutions:} Commercial platforms often rely on intersection cameras acting merely as passive sensors streaming continuous video to remote cloud data centers, where massive computing power performs accurate analytics and tracking. While highly accurate, this approach faces limitations in network bandwidth requirements, latency, and privacy risks under \acs{GDPR}, as sensitive video footage continuously leaves local infrastructure.
+    \item \textbf{Distributed Edge Solutions (\acs{Edge AI}):} A modern and increasingly preferred trend implementing analytical algorithms directly on edge devices. Here, emphasis is placed on efficient utilization of energy-saving computing resources and \acs{AI} accelerators directly at the point of data acquisition, minimizing both network transfers and system response time~\cite{li_edge_ai_2020}.
+\end{itemize}
+
+\section{Edge AI and Embedded Systems}
+The concept of Edge AI denotes a modern architectural paradigm in which computationally intensive artificial intelligence tasks are executed directly on edge devices in close proximity to the data source, rather than in a centralized cloud environment. Shifting processing logic to the edge enables a dramatic reduction in latency, curtails transmitted data volume, and makes far more efficient use of available network resources~\cite{li_edge_ai_2020}.
+
+\subsection{Low-Latency Processing Requirements}
+When deploying in real-world traffic infrastructure, extreme emphasis is placed on evaluation speed and efficient utilization of available hardware resources. Rather than relying on the generic and often ambiguous term ``real time,'' this thesis defines a strict performance requirement: a throughput of at least 20~frames per second (\acs{FPS}), corresponding to an average frame processing time of less than 50~ms.
+
+These timing constraints are critical especially for embedded systems and edge devices, which lack the massive computational power of large data centers. Meeting these thresholds ensures that information about fast-moving vehicles is not lost and prevents undesirable buildup of delayed frames in input buffers~\cite{hailo_alpr_2024}.
+
+\subsection{Image Processing at the Network Edge}
+Image processing at the network edge (\textit{Edge Computing}) represents a direct alternative to conventional centralized processing. In a traditional cloud architecture, raw image data (often generating a massive continuous data stream) must be transmitted to a remote data center. By contrast, the edge approach analyzes video directly on the device connected to the camera.
+
+The primary distinction and greatest benefit is the elimination of network latency. Local inference of deep neural networks directly on the edge device not only ensures immediate responsiveness, but also substantially enhances overall system robustness. In the event of a temporary internet outage, the system can continue operating autonomously, locally buffering aggregated textual traffic statistics and transmitting them once connectivity is restored~\cite{li_edge_ai_2020}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\textwidth]{images/akira-ai-cloud-computing-vs-edge-computing.png}
+    \caption{Comparison of architecture and data flows in edge versus cloud processing \\ (taken from~\cite{akira_edge_cloud}).}
+    \label{fig:edge_vs_cloud}
+\end{figure}
+
+Figure~\ref{fig:edge_vs_cloud} schematically illustrates the difference between both approaches. Cloud computing relies on centralized servers, creating a bottleneck at the network layer. Edge computing instead pushes computational logic (inference) out to the very edge of the network near the sensors, guaranteeing high throughput and immediate evaluation.
+
+\subsection{Hardware AI Accelerators}
+AI accelerators, frequently referred to as \acs{NPU}s (Neural Processing Units), are specialized integrated circuits designed primarily for efficient execution of tensor computations. Unlike general-purpose Central Processing Units (\acs{CPU}), these chips are hardware-optimized for massively parallel matrix operations that form the mathematical foundation of deep convolutional networks.
+
+In the context of Edge AI, these accelerators are indispensable because they overcome the so-called von Neumann bottleneck. Conventional processors expend vast amounts of time and energy constantly shuttling intermediate results between arithmetic units and main memory. Accelerators eliminate this bottleneck by keeping data as close as possible to the compute cores themselves. This enables deploying complex detection and tracking models on power-efficient, space-constrained embedded devices while maintaining the throughput required for smooth traffic analysis without relying on server farms~\cite{hailo_alpr_2024, hailo_architecture_2026}.
+
+\subsection{Raspberry Pi Platform and Hailo-8 Acceleration}
+The Raspberry Pi platform~\cite{rpishop_ai_hat} comprises a family of compact single-board computers that have become an industry standard for prototyping and developing embedded systems. Its primary strengths lie in low acquisition cost, extensive community support, a stable Linux-based operating system, and a broad array of hardware interfaces for connecting peripheral sensors and modules~\cite{raspberrypi_docs_2024}.
+
+However, a fundamental limitation of the standalone Raspberry Pi architecture is its raw compute capability. The integrated \acs{ARM}-based processor cannot handle demanding computer vision workloads in real time, let alone execute deep neural networks at viable frame rates. Consequently, deploying a traffic monitoring system requires augmenting the main board with an external compute accelerator~\cite{raspberrypi_ai_kit}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.65\textwidth]{images/device_with_hailo_processor.jpg}
+    \caption{Raspberry Pi AI HAT+ expansion module featuring the integrated Hailo-8 processor (taken from~\cite{rpishop_ai_hat}).}
+    \label{fig:hailo_antratek}
+\end{figure}
+\vspace{-0.2cm}
+This computational limitation is addressed by utilizing specialized expansion boards such as the Raspberry Pi AI HAT+ module (shown in Figure~\ref{fig:hailo_antratek}). Connected via the \acs{PCIe} interface, the heart of this module is the advanced Hailo-8 AI processor developed by the Israeli company Hailo, a specialist in high-efficiency neural accelerators.
+
+A key specification of this accelerator is its rated compute performance of 26~\acs{TOPS} (Tera Operations Per Second), where the prefix ``Tera'' denotes $10^{12}$. The chip is thus physically capable of executing $26 \times 10^{12}$ (26 trillion) operations per second during model inference. Equally important as the raw figure, however, is how this performance is achieved. Hailo chips employ an innovative Structure-Defined Dataflow Architecture. Whereas traditional \acs{GPU}s execute neural network layers sequentially while repeatedly reading from and writing to external memory, Hailo-8 maps the entire neural network topology directly onto its on-chip hardware resources. Image data flows continuously through the chip from one layer to the next without requiring external \acs{RAM} accesses, as illustrated in Figure~\ref{fig:hailo_dataflow}.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.7\textwidth]{images/hailo_architecture.png}
+    \caption{Principle of the Structure-Defined Dataflow Architecture in Hailo-8 neural processors (taken from~\cite{hailo_architecture_2026}).}
+    \label{fig:hailo_dataflow}
+\end{figure}
+
+This high computational throughput paired with exceptional energy efficiency provides more than enough headroom to smoothly execute advanced YOLO models. It gives the system sufficient capacity reserve to parallelize inference—meaning the device can ingest and evaluate video data from multiple independent video streams simultaneously (for example, synchronous analysis of \acs{RTSP} feeds from two separate IP cameras at an intersection) without degrading frame rate (\acs{FPS})~\cite{hailo_alpr_2024, hailo_architecture_2026}. This makes the compact hardware platform a highly scalable tool for robust and accurate traffic monitoring.
+
+\section{Testing and Evaluation Methodology}
+\label{sec:evaluation_methodology}
+Evaluating the quality of object detection, tracking, and counting systems is an integral part of designing and implementing computer vision solutions. The objective of evaluation is to objectively assess the reliability of the proposed system and identify its operational limits. In traffic monitoring, however, it is crucial to distinguish between evaluating the underlying mathematical model (whether it accurately predicts bounding boxes in isolated frames) and evaluating the complete system as a functional whole (whether it reliably counts vehicles over time)~\cite{szeliski_computer_vision, zhou_traffic_survey_2024}.
+
+\subsection{Methodology for Evaluating Detection in a Real-World Environment}
+To evaluate the object recognition accuracy of the deployed YOLO model within a specific camera stream, manual visual analysis of selected reference frames is employed. In the absence of a pre-existing annotated dataset for the target location, representative static frames are extracted from the video recording (e.g., across varying lighting conditions or traffic densities)~\cite{zhou_traffic_survey_2024, mdpi_roi_tracking_2022}.
+
+Within these isolated frames, a human observer carefully counts and labels all vehicles actually present, establishing a local reference standard (\textit{ground truth}). The detection model's output on the identical frame is visually compared against this ground truth, recording the following outcomes for each class~\cite{szeliski_computer_vision, terven_yolo_review_2023}:
+\begin{itemize}
+    \item \textbf{True Positives (TP):} Correctly detected vehicles. The model places a bounding box over a vehicle where one is physically present.
+    \item \textbf{False Positives (FP):} False detections. The model labels something as a vehicle that is not one (e.g., a shadow, traffic sign, or pole), or generates duplicate overlapping detections for the same vehicle.
+    \item \textbf{False Negatives (FN):} Missed vehicles. A vehicle is demonstrably present in the frame, but the model fails to detect it altogether.
+    \item \textbf{True Negatives (TN):} Correctly rejected background regions. This represents empty space properly ignored by the model. In bounding-box object detection, however, TN counts are not computed in practice~\cite{terven_yolo_review_2023}.
+\end{itemize}
+
+The relationship between model predictions and ground truth is standardly visualized in machine learning using a Confusion Matrix~\cite{szeliski_computer_vision}, illustrated in Table~\ref{tab:confusion_matrix_theory}.
+
+\begin{table}[H]
+    \centering
+    \begin{tabular}{|l|l|l|}
+        \hline
+        \textbf{Prediction / Ground Truth} & \textbf{Vehicle Present} & \textbf{Vehicle Absent} \\ \hline
+        \textbf{Model Predicts Detection} & TP & FP \\ \hline
+        \textbf{Model Predicts No Detection} & FN & TN \\ \hline
+    \end{tabular}
+    \caption{Basic Confusion Matrix.}
+    \label{tab:confusion_matrix_theory}
+\end{table}
+
+Based on these counts, real-world accuracy metrics are computed for the evaluated scene. This analysis provides critical insight into the extent to which any errors in final vehicle counts stem from imprecise primary detection versus failures in the downstream tracking algorithm.
+
+\subsection{Evaluation Metrics for Detection Models}
+During the development and evaluation of detection models and downstream counting systems, a standardized suite of mathematical metrics is used to objectively measure performance against ground truth data~\cite{szeliski_computer_vision}:
+
+\medskip
+\noindent\textbf{IoU (Intersection over Union):} Expresses the exact degree of geometric overlap between a predicted bounding box ($B_{\text{pred}}$) and a ground truth bounding box ($B_{\text{gt}}$). The closer the value is to 1, the more accurate the localization (during inference and tracking, this metric is evaluated automatically by the NMS algorithm and tracker in every frame):
+$$\text{IoU} = \frac{\text{Area of Intersection } (B_{\text{pred}} \cap B_{\text{gt}})}{\text{Area of Union } (B_{\text{pred}} \cup B_{\text{gt}})}$$
+
+\noindent\textbf{mAP (Mean Average Precision):} Represents a comprehensive indicator of model performance across all detected classes ($N$) on benchmark datasets (such as COCO), accounting for precision, recall, and localization quality via the area under the Precision--Recall curve ($AP_i$). This metric is computed automatically by the detection framework during model validation on a test set:
+$$\text{mAP} = \frac{1}{N} \sum_{i=1}^{N} AP_i$$
+
+\noindent\textbf{Precision:} Expresses the proportion of truly correct detections relative to all detections produced by the system. It indicates how reliable the model is when it reports a vehicle detection:
+$$\text{Precision} = \frac{TP}{TP + FP}$$
+
+\noindent\textbf{Recall:} Measures the system's ability to find all relevant objects present in the scene. It is defined as the ratio of correctly detected objects to the total number of actually existing objects:
+$$\text{Recall} = \frac{TP}{TP + FN}$$
+
+\noindent\textbf{F1-score:} Represents the harmonic mean of Precision and Recall, providing a balanced summary metric even when $FP$ and $FN$ errors are unevenly distributed:
+$$F1 = 2 \cdot \frac{\text{Precision} \cdot \text{Recall}}{\text{Precision} + \text{Recall}} = \frac{2 \cdot TP}{2 \cdot TP + FP + FN}$$
+
+\noindent\textbf{Accuracy:} A metric expressing the proportion of correct decisions relative to all cases. When evaluating traffic object detection (where background $TN$ counts are undefined, i.e., $TN = 0$), the expression reduces to the \textit{Critical Success Index}:
+$$\text{Accuracy} = \frac{TP + TN}{TP + TN + FP + FN}$$
+
+\noindent\textbf{FPS (Frames Per Second) and Frame Processing Time:} To evaluate computational performance and real-time operational capability, detection and tracking systems are standardly benchmarked using frame throughput \acs{FPS}, i.e., the number of frames processed per second~\cite{zhou_traffic_survey_2024, redmon_yolo_2016}. It is calculated as the ratio of total processed frames ($N_{\text{frames}}$) to total pipeline execution time ($T_{\text{total}}$). Its reciprocal ($\bar{t}_{\text{frame}}$) gives the average time step required to process a single frame in milliseconds:
+$$\text{FPS} = \frac{N_{\text{frames}}}{T_{\text{total}}} \quad [\text{s}^{-1}], \qquad \bar{t}_{\text{frame}} = \frac{1000}{\text{FPS}} \quad [\text{ms}]$$
+
+In pipelined architectures, this average per-frame processing step ($\bar{t}_{\text{frame}}$) must be strictly distinguished from total end-to-end live stream latency, which additionally includes receiver network buffer delay (\acs{RTSP} buffer) and video decoding overhead~\cite{gstreamer_docs}.
+
+Because this bachelor's thesis implements and deploys an existing pretrained model from the YOLO family, optimizing its internal weights via training metrics (such as $\text{mAP}$) on large-scale benchmark datasets is not the primary goal. Instead, the objective is to verify its real-world frame throughput and practical accuracy as a vehicle counting software node in an actual traffic environment.
+
+\subsection{Methodology for Evaluating Counting in a Real-World Environment}
+Evaluating counting accuracy is vital in traffic applications. Unlike isolated-frame detection, this assesses the consistency of the tracking algorithm (e.g., whether it preserves a vehicle's ID) and accurate spatial identification of passages across designated counting zones.
+
+The primary sources of error in real-world environments include frequent visual object occlusions, identifier loss leading to duplicate counting of the same vehicle, and dynamic lighting changes or cast shadows. As confirmed by comparative studies on field-deployed video-based counting systems, these external environmental factors represent the greatest challenge to maintaining high and stable operational accuracy~\cite{zhou_traffic_survey_2024}.
+
+In real-world deployments lacking pre-existing annotated datasets, the standard evaluation method is constructing a custom ground truth reference set through independent manual counting of the recorded video footage. The reference value obtained via independent observation establishes the true number of vehicle passages ($N_{\text{real}}$). This figure is then compared against the number of vehicles recorded by the automated system ($N_{\text{sys}}$) using the proportional counting accuracy metric ($\text{Accuracy}_{\text{count}}$)~\cite{zhou_traffic_survey_2024, mdpi_roi_tracking_2022}:
+
+$$\text{Accuracy}_{\text{count}} = \left( 1 - \frac{|N_{\text{real}} - N_{\text{sys}}|}{N_{\text{real}}} \right) \cdot 100 \ [\%]$$
+
+This metric faithfully and accurately reflects the overall operational effectiveness of the system during continuous vehicle counting and is utilized as the primary evaluation indicator in the experimental part of this thesis.
+
+\section{Ethical Aspects and GDPR}
+When designing, deploying, and operating any camera-based systems in public spaces and along road networks, it is imperative to uphold personal data protection principles. These obligations stem primarily from Regulation (EU) 2016/679 of the European Parliament and of the Council, commonly known as the \acs{GDPR} (General Data Protection Regulation). By their very nature, modern camera systems may inadvertently capture sensitive personally identifiable features, such as the faces of pedestrians and drivers or vehicle license plate numbers.
+
+The solution proposed in this bachelor's thesis therefore strictly adheres to the modern \textit{Privacy by Design} paradigm—embedding privacy protection from the very earliest stages of software architecture design. This principle is achieved directly through the integration of Edge AI. All algorithmic processing of camera image data takes place entirely locally within the volatile memory (\acs{RAM}) of the edge device positioned immediately alongside the video source~\cite{li_edge_ai_2020}.
+
+Thanks to local, instantaneous inference, no raw video signals, recordings, or frames containing potential personal data are ever stored on disk, transmitted across external networks, or uploaded to any remote cloud storage. Only final, strictly anonymized and aggregated numerical metadata—such as general object category (car, pedestrian), coarse timestamp, movement direction, and counting zone identifier—are persisted to the database and forwarded for visualization.
+
+This architectural approach fully satisfies the data minimization principle, one of the core pillars of the GDPR framework. Consequently, the system delivers comprehensive statistical insights for traffic analysis without infringing upon the privacy of road users in any way.

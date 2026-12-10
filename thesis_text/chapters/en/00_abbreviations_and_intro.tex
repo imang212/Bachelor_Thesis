@@ -1,0 +1,70 @@
+\hypersetup{hidelinks}
+\chapter*{List of Abbreviations} 
+\addcontentsline{toc}{chapter}{List of Abbreviations} %
+\begin{acronym}[DeepSORT]
+    \acro{AI}{Artificial Intelligence}
+    \acro{API}{Application Programming Interface}
+    \acro{ARM}{Advanced RISC Machine}
+    \acro{BCE}{Binary Cross-Entropy}
+    \acro{CNN}{Convolutional Neural Network}
+    \acro{COCO}{Common Objects in Context}
+    \acro{CPU}{Central Processing Unit}
+    \acro{CSI}{Critical Success Index}
+    \acro{DeepSORT}{Deep Simple Online and Realtime Tracking}
+    \acro{DFC}{Dataflow Compiler}
+    \acro{Edge AI}{Edge Artificial Intelligence}
+    \acro{ER}{Entity-Relationship}
+    \acro{FN}{False Negatives}
+    \acro{FP}{False Positives}
+    \acro{FPS}{Frames Per Second}
+    \acro{GDPR}{General Data Protection Regulation}
+    \acro{GFLOPs}{Giga Floating Point Operations Per Second}
+    \acro{GPU}{Graphics Processing Unit}
+    \acro{GT}{Ground Truth}
+    \acro{HAR}{Hailo Archive}
+    \acro{HEF}{Hailo Executable Format}
+    \acro{HTTP}{Hypertext Transfer Protocol}
+    \acro{ID}{Identifier}
+    \acro{IoT}{Internet of Things}
+    \acro{IoU}{Intersection over Union}
+    \acro{IP}{Internet Protocol}
+    \acro{JSON}{JavaScript Object Notation}
+    \acro{mAP}{Mean Average Precision}
+    \acro{MOT}{Multiple Object Tracking}
+    \acro{MQTT}{Message Queuing Telemetry Transport}
+    \acro{NMS}{Non-Maximum Suppression}
+    \acro{NPU}{Neural Processing Unit}
+    \acro{ONNX}{Open Neural Network Exchange}
+    \acro{ONVIF}{Open Network Video Interface Forum}
+    \acro{OOP}{Object-Oriented Programming}
+    \acro{OS}{Operating System}
+    \acro{PC}{Personal Computer}
+    \acro{PCIe}{Peripheral Component Interconnect Express}
+    \acro{PoE}{Power over Ethernet}
+    \acro{PTQ}{Post-Training Quantization}
+    \acro{R-CNN}{Region-based Convolutional Neural Network}
+    \acro{RAM}{Random Access Memory}
+    \acro{REST}{Representational State Transfer}
+    \acro{RGB}{Red-Green-Blue}
+    \acro{ROI}{Region of Interest}
+    \acro{RTSP}{Real-Time Streaming Protocol}
+    \acro{SORT}{Simple Online and Realtime Tracking}
+    \acro{SQL}{Structured Query Language}
+    \acro{SSD}{Single Shot MultiBox Detector}
+    \acro{TN}{True Negatives}
+    \acro{TOPS}{Tera Operations Per Second}
+    \acro{TP}{True Positives}
+    \acro{UML}{Unified Modeling Language}
+    \acro{YOLO}{You Only Look Once}
+\end{acronym}
+
+\addchap{Introduction}
+Growing traffic intensity represents one of the major challenges faced by modern cities and metropolitan areas. The increasing number of vehicles places high demands not only on the capacity of the transport infrastructure itself, but also on road safety and the overall quality of life of residents. Effective traffic management and planning therefore require accurate, continuously collected, and up-to-date data. However, traditional methods of acquiring such data, such as manual traffic counting, are time-consuming, labour-intensive, and prone to human error. Consequently, there is a strong need to automate the entire process.
+
+In response to these needs and within the broader development of the Smart Cities concept, the use of modern technologies proves to be a highly effective solution. In this context, computer vision combined with artificial intelligence becomes a key instrument. Camera systems enhanced with machine learning algorithms provide a flexible and scalable solution for automated monitoring, evaluation, and prediction of traffic phenomena. Their main advantage lies in the possibility of deployment in the real-world environment of existing roads without requiring extensive and costly structural interventions into the infrastructure.
+
+With the rapid advancement of computing technologies and hardware miniaturization, the approach known as Edge AI (artificial intelligence at the network edge) is becoming increasingly prominent in this field. As a result, the processing of large-scale image data no longer needs to take place in remote data centres, but is instead performed directly on edge devices at the point of data collection. The use of compact single-board computers equipped with specialized hardware AI accelerators enables a dramatic reduction in latency\footnote{In the context of image processing, latency represents the time delay between capturing a frame by the camera and obtaining the result of its processing.}, enhances the protection of sensitive personal data, and minimizes dependence on a stable internet connection or cloud services. In traffic applications where reliable real-time processing is required, this approach is essential.
+
+The aim of this bachelor's thesis is to design, implement, and test a fully functional system for automated counting and analysis of road traffic, built on the principles of Edge AI. The thesis focuses on the detection, tracking, and classification of various traffic participants---primarily passenger cars, buses, and trucks, as well as pedestrians and cyclists---in a defined location using modern detection models for multiple object tracking. Emphasis is placed on the practical realization of the entire solution on an accessible edge device and on the subsequent evaluation of detection and counting accuracy using real-world traffic video footage.
+
+The text of the thesis is structured into six main chapters. The first, theoretical chapter provides a comprehensive overview of computer vision, object detection and tracking methods, and existing systems for traffic monitoring. It then addresses the specifics of Edge AI and the ethical aspects of data collection. The second chapter outlines the overall system architecture design, including the rationale behind the selection of hardware components. The third chapter describes in detail the implementation of the solution, from setting up the development environment to storing and visualizing the collected data. The following two chapters are dedicated to testing the system in real-world scenarios, evaluating model accuracy, and discussing the achieved results. Finally, the concluding chapter summarizes the findings and outlines possibilities for future development of the created application.

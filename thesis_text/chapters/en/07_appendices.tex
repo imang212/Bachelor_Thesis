@@ -1,0 +1,57 @@
+\chapter{External Appendices}
+\label{app:external}
+The source code of the proposed system, installation and configuration scripts, container definitions, architectural documentation, exported benchmark results, and the text of this bachelor's thesis itself are stored in the attached electronic archive and versioned in a public GitHub repository available at: \url{https://github.com/imang212/Bachelor_Thesis}.
+
+\section*{Cloning the Repository and Initializing Large Files (Git LFS)}
+The repository utilizes the \textbf{Git LFS} (\textit{Large File Storage}) extension to manage large binary files, notably the default test video (\texttt{videos/sample\_video.mp4}), a compressed database dump of real detection records (\texttt{rpi\_src/db/*.sql.gz}), and PDF documents. To clone the complete project including all binary attachments, execute the following commands in a terminal:
+
+\begin{lstlisting}[language=bash, caption={Cloning the public project repository and initializing configuration.}, label={lst:git_clone}]
+git lfs install
+git clone https://github.com/imang212/Bachelor_Thesis.git
+cd Bachelor_Thesis
+cp .env.example .env
+\end{lstlisting}
+
+\section*{Overview of Configuration, Installation, and Application Scripts}
+Detailed procedures for installing, configuring, and running both evaluated computing platforms are organized into separate directories of the electronic attachment and rely on official vendor documentation:
+
+\begin{itemize}
+    \item \textbf{Configuration and Installation of the Edge Device (Raspberry Pi~5 + Hailo-8, directory \href{https://github.com/imang212/Bachelor_Thesis/tree/main/rpi_src}{\texttt{rpi\_src/}}):}
+    \begin{itemize}
+        \item \href{https://github.com/imang212/Bachelor_Thesis/blob/main/rpi_src/autosetup_hailo_rpi5.sh}{\texttt{autosetup\_hailo\_rpi5.sh}} -- a multi-stage automated Bash script (supporting automatic continuation after reboot via \texttt{systemd}) for setting up 64-bit Raspberry Pi~OS (Debian Bookworm)~\cite{raspberrypi_docs_2024}, enabling the \acs{PCIe} Gen~3.0 bus, and installing AI~HAT+ module drivers~\cite{raspberrypi_ai_kit}, the HailoRT runtime environment, TAPPAS libraries~\cite{tappas_user_guide_331}, and the GStreamer multimedia framework~\cite{gstreamer_docs}.
+        \item \href{https://github.com/imang212/Bachelor_Thesis/blob/main/rpi_src/autorun.sh}{\texttt{autorun.sh}} -- a configuration script ensuring unattended startup of the detection pipeline, database subscriber, and web interface upon operating system boot.
+        \item \href{https://github.com/imang212/Bachelor_Thesis/blob/main/rpi_src/pipeline/script-guide.md}{\texttt{pipeline/script-guide.md}} -- a practical manual for manually installing Hailo packages, downloading drivers from the Hailo Developer Zone portal, and diagnostically testing GStreamer pipelines (\texttt{gst-launch-1.0}).
+        \item \href{https://github.com/imang212/Bachelor_Thesis/blob/main/rpi_src/pipeline/DetectionWithGStreamer_pipeline.py}{\texttt{pipeline/DetectionWithGStreamer\_pipeline.py}} -- the main detection and tracking module constructing the GStreamer pipeline with Hailo elements, geometric filtering in Shapely, and event publishing via the \acs{MQTT} protocol.
+        \item \href{https://github.com/imang212/Bachelor_Thesis/blob/main/rpi_src/pipeline/API_with_streamlit.py}{\texttt{pipeline/API\_with\_streamlit.py}} and \href{https://github.com/imang212/Bachelor_Thesis/blob/main/rpi_src/pipeline/streamlit_dashboard.py}{\texttt{pipeline/streamlit\_dashboard.py}} -- the FastAPI application backend and the interactive analytical dashboard built in Streamlit.
+    \end{itemize}
+
+    \item \textbf{Configuration and Installation of the Reference Station (PC + NVIDIA GPU, directory \href{https://github.com/imang212/Bachelor_Thesis/tree/main/pc_src}{\texttt{pc\_src/}}) and Model Compilation (\href{https://github.com/imang212/Bachelor_Thesis/tree/main/rpi_src/model_compile}{\texttt{rpi\_src/model\_compile/}}):}
+    \begin{itemize}
+        \item \href{https://github.com/imang212/Bachelor_Thesis/blob/main/pc_src/yoloTrafficDetectionSystem_PC_GPU.py}{\texttt{yoloTrafficDetectionSystem\_PC\_GPU.py}} and \href{https://github.com/imang212/Bachelor_Thesis/blob/main/pc_src/traffic_stats.py}{\texttt{traffic\_stats.py}} -- the reference detection script and statistical module for inference in the CUDA environment using Ultralytics~\cite{yolov8_ultralytics}, OpenCV~\cite{bradski_opencv_2000}, and the ByteTrack tracking algorithm~\cite{zhang_bytetrack_2022} (configured in \href{https://github.com/imang212/Bachelor_Thesis/blob/main/pc_src/bytetrack.yaml}{\texttt{bytetrack.yaml}}).
+        \item \href{https://github.com/imang212/Bachelor_Thesis/blob/main/pc_src/requirements.txt}{\texttt{pc\_src/requirements.txt}} and \href{https://github.com/imang212/Bachelor_Thesis/blob/main/pc_src/docker-compose.yml}{\texttt{pc\_src/docker-compose.yml}} -- software dependency specifications and container orchestration for the reference GPU environment with a PostgreSQL database.
+        \item \href{https://github.com/imang212/Bachelor_Thesis/blob/main/rpi_src/model_compile/model_export.py}{\texttt{model\_export.py}}, \href{https://github.com/imang212/Bachelor_Thesis/blob/main/rpi_src/model_compile/calib_dataset_create.py}{\texttt{calib\_dataset\_create.py}}, and \href{https://github.com/imang212/Bachelor_Thesis/blob/main/rpi_src/model_compile/model_compilation.ipynb}{\texttt{model\_compilation.ipynb}} -- scripts and an interactive Jupyter Notebook for exporting the model to \acs{ONNX} format, preparing the calibration dataset, and performing 8-bit quantization and compilation to \acs{HEF} format using the Hailo Dataflow Compiler~\cite{hailo_dfc_docs} and Hailo Model Zoo~\cite{hailo_model_zoo}.
+    \end{itemize}
+\end{itemize}
+
+The structure of all main directories and files in the attached repository is summarized in Table~\ref{tab:repo_structure}.
+
+\begin{table}[H]
+    \centering
+    \renewcommand{\arraystretch}{1.2}
+    \begin{tabular}{|l|p{12.6cm}|}
+        \hline
+        \textbf{Repository Path} & \textbf{Contents and Function Description} \\ \hline
+        \texttt{.github/workflows/} & Definition of the automated CI/CD pipeline (\texttt{ci.yml}) in GitHub Actions responsible for executing unit tests (\texttt{pytest}), validating Docker Compose configurations, and checking Kubernetes manifests. \\ \hline
+        \texttt{common/} & Shared Python package containing centralized configuration loading from environment variables (\texttt{config.py}), PostgreSQL connection pool management (\texttt{DatabaseManagerPostgre.py}), and the \acs{MQTT} communication client (\texttt{MQTTClient.py}). \\ \hline
+        \texttt{rpi\_src/} & Source code for the Raspberry Pi~5 edge device with the Hailo-8 accelerator: installation and startup scripts (\texttt{autosetup\_hailo\_rpi5.sh}, \texttt{autorun.sh}), GStreamer pipeline, FastAPI backend (\texttt{API\_with\_streamlit.py}), Streamlit dashboard (\texttt{streamlit\_dashboard.py}), and guide (\texttt{script-guide.md}) in \texttt{pipeline/}, model compilation in \texttt{model\_compile/}, \acs{SQL} initialization including a compressed dump of real detection data in \texttt{db/}, and container simulation in \texttt{docker/}. \\ \hline
+        \texttt{pc\_src/} & Scripts for reference evaluation on a GPU-equipped PC (\texttt{yoloTrafficDetectionSystem\_PC\_GPU.py}, \texttt{traffic\_stats.py}, configuration \texttt{bytetrack.yaml}), including container and Kubernetes deployment definitions (\texttt{Dockerfile}, \texttt{docker-compose.yml}, \texttt{k8s/}). \\ \hline
+        \texttt{videos/} & Test traffic video recording (\texttt{sample\_video.mp4}, managed via Git LFS) used for experimental comparison of both platforms. \\ \hline
+        \texttt{results/} & Output data from experimental testing, telemetry and statistical files in \acs{JSON} format for both platforms, and scripts for generating image crops. \\ \hline
+        \texttt{tests/} & Suite of automated unit tests (\texttt{pytest}) verifying configuration logic, authentication (MQTT, database) and connectivity (IP camera), geometric filtering of the \acs{ROI} zone, and shared modules. \\ \hline
+        \texttt{docs/} & Technical project documentation containing architectural diagrams (\texttt{diagrams/}) and Python source scripts for generating \acs{UML} and \acs{ER} diagrams (\texttt{diagrams/scripts/}) in Mermaid format. \\ \hline
+        \texttt{thesis\_text/} & \LaTeX{} source files of the bachelor's thesis (\texttt{Bachelor\_Thesis\_EN.tex}), separated chapters (\texttt{chapters/en/}), bibliography (\texttt{references.bib}), studied literature folder, and graphic attachments (\texttt{images/}). \\ \hline
+        \texttt{.env.example} & Template configuration file for setting environment variables (database, MQTT broker, \acs{RTSP} stream) without sensitive credentials. \\ \hline
+    \end{tabular}
+    \caption{Structure of the attached electronic project repository.}
+    \label{tab:repo_structure}
+\end{table}

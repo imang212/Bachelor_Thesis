@@ -1,0 +1,154 @@
+\chapter{Testing and Evaluation}
+While in real-world deployment on the Raspberry Pi~5 device the proposed system operates in continuous mode, transmitting detection events in real time via the \acs{MQTT} protocol to the database and visualization dashboard, offline evaluation was conducted on a recorded traffic video in order to measure counting accuracy and operational performance.
+
+\section{Test Scenarios and Methodological Scope of the Experiment}
+For experimental evaluation, an approximately four-minute video sequence capturing a real-world traffic situation at a roundabout under adverse winter weather conditions (heavy snowfall, reduced contrast, and wet road surface) was used. To establish the reference value (\textit{ground truth}, \acs{GT}), all vehicles that actually traversed the defined polygonal Region of Interest (\acs{ROI}) were manually counted and classified by a human observer. In total, \textbf{112~real vehicles} were recorded inside the measured zone (104~passenger cars, 3~buses, and 5~vans or trucks). Due to the inclement winter weather and snow cover, no cyclists (\texttt{bicycle}) or motorcyclists (\texttt{motorcycle}) appeared on the roadway during the measurement. Likewise, no pedestrian (\texttt{person}) walked through the defined polygonal zone on the roadway---the sole pedestrian present in the scene walked along the sidewalk outside the active polygon, and therefore only motor vehicle categories (\texttt{Car}, \texttt{Bus}, \texttt{Truck}) are evaluated in the following tables.
+
+To achieve a methodologically sound and direct comparison of both platforms, the traffic scene was analyzed using the identical neural network architecture (\texttt{YOLOv8m}), the same spatial crop of the input image ($640 \times 640$~px), and the identical polygonal Region of Interest (ROI) across two hardware and software configurations:
+
+\begin{itemize}
+    \item \textbf{Edge Solution (Raspberry Pi~5 + Hailo-8):} Detection ran on the target edge device equipped with the Hailo-8 AI accelerator (26~\acs{TOPS}), a post-training quantized \texttt{YOLOv8m} model in 8-bit integer arithmetic (INT8, binary \acs{HEF} format), and the \texttt{hailotracker} tracking module within a native GStreamer pipeline.
+    \item \textbf{Reference \acs{GPU} Solution (PC + NVIDIA GeForce RTX~2050):} Detection was carried out on an Acer Nitro~V~15 laptop equipped with a CUDA-enabled dedicated graphics card in unquantized precision (FP32/FP16) using the Ultralytics library, the same \texttt{YOLOv8m} model (\texttt{yolov8m.pt}), and the ByteTrack tracking algorithm~\cite{zhang_bytetrack_2022} (described in Chapter~1.1), which was selected for its high real-time processing speed (high \acs{FPS}) and resilience to occlusions.
+\end{itemize}
+
+\textbf{Parameter Unification and Methodological Specifics of the Comparison:} During the design of the comparative experiment, key hyperparameters for detection and spatial filtering were unified, though three architectural specifics of both environments must be taken into account when interpreting the results:
+
+\begin{enumerate}
+    \item \textit{Weight Quantization (INT8 vs. FP32/FP16) and Threshold Settings:} Both platforms utilize the same \texttt{YOLOv8m} network with a unified confidence threshold for track initialization ($0.60$) and an \acs{NMS} overlap threshold ($\text{IoU} = 0.50$). The difference in results thus directly reflects the impact of 8-bit quantization on the Hailo-8 chip versus full precision on the GPU in combination with the tracking algorithm (\texttt{hailotracker} vs. two-stage ByteTrack association with a \texttt{track\_buffer} memory of 50~frames).
+    \item \textit{Identical Polygonal ROI Geometry:} On both platforms, the Shapely library was used to apply an identical pentagonal Region of Interest defined by the normalized vertices $[(0.10, 0.85)$, $(0.46, 0.85)$, $(0.60, 0.90), (0.45, 0.90), (0.40, 1.00)]$. The polygon accurately follows the perspective of the monitored traffic lane exiting the roundabout and eliminates false detections outside the observed roadway (including the pedestrian walking outside this zone).
+    \item \textit{Buffer Queue Management During File Playback (4,957 vs. 5,113 Frames):} Both systems were fed the identical source video file comprising a total of 5,113~frames (corresponding to approximately 255.6~s at 20~FPS). While the reference GPU implementation utilizing a lossless blocking queue (\texttt{queue.Queue}) processed all 5,113~frames, the native GStreamer pipeline on the Raspberry Pi~5 analyzed 4,957~frames. The difference of 156~frames ($\sim 3.05~\%$ of the recording length) is caused by the \texttt{queue leaky=downstream max-size-buffers=5} element preceding the \texttt{hailofilter} module, which is designed in the GStreamer architecture for live \acs{RTSP} streaming and drops intermediate frames when the buffer fills up during burst reading from a local file (\texttt{filesrc}).
+\end{enumerate}
+
+\section{Evaluation of Detection Accuracy and Confusion Matrix}
+To assess detection quality, the exported telemetry files in the \texttt{results/} directory (for the Hailo-8 edge accelerator and the reference GPU) were analyzed for total raw frame-level detections inside the ROI zone, average confidence scores (\textit{average confidence}), and confusion matrix components against the manually established count of 112~objects.
+
+In terms of confidence scores (\textit{confidence score}) of individual frame predictions, both platforms running the \texttt{YOLOv8m} model achieved very balanced results, as shown in Table~\ref{tab:confidence_stats}. The weighted average confidence across all detected frames was 0.7730 for the Hailo-8 accelerator (unweighted mean across detected vehicle classes: 0.7415) and 0.7414 for the reference GPU solution (unweighted mean across vehicle classes: 0.7307). The slightly lower weighted average and lower number of raw frame detections on the GPU (3,732 compared to 4,780 on Hailo-8) relate to the second stage of the ByteTrack algorithm, which maintains existing tracks during occlusions in heavy snowfall even using lower-confidence detections, whereas with the quantized model on Hailo-8, track fragmentation led to repeated generation of new detection records.
+
+\begin{table}[H]
+    \centering
+    \small\renewcommand{\arraystretch}{1.2}
+    \setlength{\tabcolsep}{3pt}
+    \begin{tabular}{|l|c|c|c|c|}
+        \hline
+        \textbf{Class} & \textbf{Frame Det. (Hailo)} & \textbf{Avg. Conf. (Hailo)} & \textbf{Frame Det. (GPU)} & \textbf{Avg. Conf. (GPU)} \\ \hline
+        \textbf{Car} & 4,349 & 0.7787 & 3,283 & 0.7485 \\ \hline
+        \textbf{Bus} & 127 & 0.7400 & 111 & 0.7860 \\ \hline
+        \textbf{Truck} & 304 & 0.7057 & 338 & 0.6577 \\ \hline \hline
+        \textbf{Total} & \textbf{4,780} & \textbf{0.7415 (wtd. 0.7730)} & \textbf{3,732} & \textbf{0.7307 (wtd. 0.7414)} \\ \hline
+    \end{tabular}
+    \caption{Overview of the total number of frame-level detections in the ROI zone and average confidence scores of the \texttt{YOLOv8m} model according to \acs{JSON} logs.}
+    \label{tab:confidence_stats}
+\end{table}
+
+\textbf{Confusion Matrix Evaluation at the Unique Object Level:} Because the test video lacks frame-by-frame bounding box coordinate annotations, automated spatial trajectory matching using the \acs{IoU} metric and the Hungarian algorithm (as employed by standard MOTA or IDF1 metrics\footnote{\textbf{MOTA} (\textit{Multiple Object Tracking Accuracy}) is a summary multi-object tracking accuracy metric combining frame-level FP, FN, and unwanted identity switches (\textit{ID switches}). \textbf{IDF1} (\textit{Identification F1 Score}) expresses the harmonic mean of precision and recall in preserving a tracked object's identity throughout its entire trajectory~\cite{pereira2022sort}.}) could not be performed. The confusion matrix in Table~\ref{tab:confusion_matrix} therefore combines visual inspection of vehicle passages on the reference GPU recording with macroscopic evaluation of final unique track counts:
+\begin{itemize}
+    \item \textbf{Reference GPU Solution ($N_{\text{GPU}} = 111$):} Visual inspection of the recording against the 112~actual passages revealed a total of $FN_{\text{GPU}} = 5$ missed detections (3~passenger cars and 2~vans that failed to exceed the track initialization threshold in heavy snowfall or occlusion) and $FP_{\text{GPU}} = 4$ false positive detections (2~for passenger cars, 1~for a van, and 1~for a bus). The number of correctly captured vehicles is thus $TP_{\text{GPU}} = 112 - 5 = 107$, and the total number of generated records is $TP + FP = 107 + 4 = 111$. (In the raw JSON log output, the class breakdown appears as 101~\texttt{Car}, 4~\texttt{Bus}, and 6~\texttt{Truck}, because 2~larger passenger cars were classified by the model into the \texttt{Truck} class.)
+    \item \textbf{Edge Solution with Hailo-8 Accelerator ($N_{\text{Hailo}} = 127$):} Inside the polygon, the quantized model captured all passing passenger cars and buses ($FN = 0$ for classes \texttt{Car} and \texttt{Bus}), but out of 5~vans (\texttt{Truck}), it classified only 3~vehicles into this class ($TP_{\text{Truck}} = 3$, $FN_{\text{Truck}} = 2$, with the remaining 2~vans assigned to the \texttt{Car} class). Due to the higher rate of track fragmentation (\textit{ghosting}) under adverse winter conditions---which cannot be manually separated when IDs switch rapidly---excess detections on Hailo-8 are determined macroscopically as $FP = \max(0, N_{\text{sys}} - GT)$, corresponding to $FP_{\text{Car}} = 120 - 104 = 16$ and $FP_{\text{Bus}} = 4 - 3 = 1$ (in total, $TP_{\text{Hailo}} = 110$, $FP_{\text{Hailo}} = 17$, $FN_{\text{Hailo}} = 2$).
+\end{itemize}
+
+\begin{table}[H]
+    \centering
+    \small\renewcommand{\arraystretch}{1.2}
+    \setlength{\tabcolsep}{6pt}
+    \begin{tabular}{|l|c|c|c|c|c|c|c|}
+        \hline
+        & & \multicolumn{3}{c|}{\textbf{Edge Solution (Hailo-8)}} & \multicolumn{3}{c|}{\textbf{Reference GPU Solution}} \\ \hline
+        \textbf{Object Class} & \textbf{Manual (GT)} & \textbf{TP} & \textbf{FP} & \textbf{FN} & \textbf{TP} & \textbf{FP} & \textbf{FN} \\ \hline
+        \textbf{Car} & 104 & 104 & 16 & 0 & 101 & 2 & 3 \\ \hline
+        \textbf{Bus} & 3 & 3 & 1 & 0 & 3 & 1 & 0 \\ \hline
+        \textbf{Truck} & 5 & 3 & 0 & 2 & 3 & 1 & 2 \\ \hline \hline
+        \textbf{Total} & \textbf{112} & \textbf{110} & \textbf{17} & \textbf{2} & \textbf{107} & \textbf{4} & \textbf{5} \\ \hline
+    \end{tabular}
+    \caption{Confusion matrix (\acs{TP}, \acs{FP}, \acs{FN}) for unique tracked objects in the ROI zone with the \texttt{YOLOv8m} model against reference manual counting ($\text{GT} = 112$).}
+    \label{tab:confusion_matrix}
+\end{table}
+
+From the aggregated confusion matrix components ($TP_{\text{Hailo}} = 110$, $FP_{\text{Hailo}} = 17$, $FN_{\text{Hailo}} = 2$ for 127~Hailo-8 detections and $TP_{\text{GPU}} = 107$, $FP_{\text{GPU}} = 4$, $FN_{\text{GPU}} = 5$ for 111~GPU detections), the overall detection metrics were computed:
+
+\begin{itemize}
+    \item \textbf{Precision:} $\text{Precision} = \frac{TP}{TP + FP}$
+    \begin{itemize}
+        \item Edge solution (Hailo-8): $\frac{110}{110 + 17} = \frac{110}{127} = \mathbf{86.61~\%}$
+        \item Reference GPU solution: $\frac{107}{107 + 4} = \frac{107}{111} = \mathbf{96.40~\%}$
+    \end{itemize}
+    \item \textbf{Recall:} $\text{Recall} = \frac{TP}{TP + FN}$
+    \begin{itemize}
+        \item Edge solution (Hailo-8): $\frac{110}{110 + 2} = \frac{110}{112} = \mathbf{98.21~\%}$
+        \item Reference GPU solution: $\frac{107}{107 + 5} = \frac{107}{112} = \mathbf{95.54~\%}$
+    \end{itemize}
+    \item \textbf{F1-score (Harmonic Mean of Precision and Recall):} $F1 = \frac{2 \cdot TP}{2 \cdot TP + FP + FN}$
+    \begin{itemize}
+        \item Edge solution (Hailo-8): $\frac{220}{220 + 17 + 2} = \frac{220}{239} = \mathbf{92.05~\%}$
+        \item Reference GPU solution: $\frac{214}{214 + 4 + 5} = \frac{214}{223} = \mathbf{95.96~\%}$
+    \end{itemize}
+    \item \textbf{Detection Accuracy (Critical Success Index at $TN = 0$):} $\text{Accuracy} = \frac{TP}{TP + FP + FN}$
+    \begin{itemize}
+        \item Edge solution (Hailo-8): $\frac{110}{110 + 17 + 2} = \frac{110}{129} = \mathbf{85.27~\%}$
+        \item Reference GPU solution: $\frac{107}{107 + 4 + 5} = \frac{107}{116} = \mathbf{92.24~\%}$
+    \end{itemize}
+\end{itemize}
+
+\section{Evaluation of Counting and Classification Accuracy}
+The next step was to evaluate the overall operational accuracy of traffic counting using the proportional metric $\text{Accuracy}_{\text{count}}$, defined in the theoretical part of the thesis by the expression:
+$$\text{Accuracy}_{\text{count}} = \left(1 - \frac{|N_{\text{real}} - N_{\text{sys}}|}{N_{\text{real}}}\right) \cdot 100~[\%]$$
+where $N_{\text{real}}$ denotes the actual number of objects that traversed the ROI zone according to manual annotation ($\text{GT} = 112$), and $N_{\text{sys}}$ denotes the total number of unique objects (\texttt{unique\_objects\_tracked}) recorded by the system in the output JSON files. A comparison of results across individual classes and the overall total is presented in Table~\ref{tab:counting_results}.
+
+\begin{table}[H]
+    \centering
+    \small\renewcommand{\arraystretch}{1.2}
+    \setlength{\tabcolsep}{3pt}
+    \begin{tabular}{|l|c|c|c|c|c|}
+        \hline
+        \textbf{Object Class} & \textbf{Manual (GT)} & \textbf{Hailo-8 (Edge)} & \textbf{GPU (Ref.)} & \textbf{Hailo Deviation} & \textbf{GPU Deviation} \\ \hline
+        \textbf{Car} (passenger car) & 104 & 120 & 101 & $+16$ & $-3$ \\ \hline
+        \textbf{Bus} (bus) & 3 & 4 & 4 & $+1$ & $+1$ \\ \hline
+        \textbf{Truck} (truck / van) & 5 & 3 & 6 & $-2$ & $+1$ \\ \hline
+        \textbf{Total ($N$)} & \textbf{112} & \textbf{127} & \textbf{111} & $\mathbf{+15}$ & $\mathbf{-1}$ \\ \hline
+        \textbf{$\text{Accuracy}_{\text{count}}$} & \textbf{100.00~\%} & \textbf{86.61~\%} & \textbf{99.11~\%} & -- & -- \\ \hline
+    \end{tabular}
+    \caption{Comparison of counted unique objects against the reference value (ground truth) under the unified \texttt{YOLOv8m} model configuration.}
+    \label{tab:counting_results}
+\end{table}
+
+When interpreting the results in Table~\ref{tab:counting_results} and Table~\ref{tab:confusion_matrix}, three key findings emerge:
+\begin{enumerate}
+    \item \textbf{Overall Counting Accuracy ($\text{Accuracy}_{\text{count}}$ vs. F1-score):} In the total sum of unique objects, the reference GPU solution achieved a proportional counting accuracy of \textbf{99.11~\%} (111~detected vehicles versus 112~actual, deviation $-1$~vehicle), although this close agreement in the overall sum was partially achieved through mutual compensation of 5~false negative and 4~false positive detections (the true F1-score is \textbf{95.96~\%}). The edge solution with the Hailo-8 accelerator achieved an overall proportional counting accuracy of \textbf{86.61~\%} (127~detected vehicles, deviation $+15$~vehicles) and an F1-score of \textbf{92.05~\%} (the difference in F1-score between the two platforms is thus only 3.91~percentage points, while in capture completeness \textit{Recall}, Hailo-8 actually achieved a higher score of 98.21~\% compared to 95.54~\% on the GPU).
+    \item \textbf{Behavior on the Dominant \texttt{Car} Class (\textit{Ghosting} vs. Balanced Tracking):} For the largest category of passenger cars (\texttt{Car}, $\text{GT} = 104$), the GPU solution recorded 101~vehicles ($\text{Accuracy}_{\text{count(Car)}} = 97.12~\%$, deviation $-3$, with $FN = 3$ and $FP = 2$), whereas the Hailo-8 solution counted 120~vehicles ($\text{Accuracy}_{\text{count(Car)}} = 84.62~\%$, deviation $+16$). On the GPU side, the two-stage ByteTrack algorithm maintained track continuity even during passage through heavy snowfall with minimal false duplicates. Conversely, on the Hailo-8 chip, minor fluctuations in the dimensions of quantized INT8 bounding boxes during heavy snowfall and partial vehicle occlusions caused temporary drops in \acs{IoU} overlap within the \texttt{hailotracker} module, resulting in the assignment of a new \texttt{track\_id} to the same vehicle (known as \textit{ghosting}).
+    \item \textbf{Classification of \texttt{Bus}, \texttt{Truck}, and Out-of-ROI Filtering:} In the bus category (\texttt{Bus}, $\text{GT} = 3$), both platforms achieved the identical result of 4~detected vehicles (1~false positive detection on each platform, $FP = 1$). In the van and truck category (\texttt{Truck}, $\text{GT} = 5$), both platforms exhibited 2~false negative detections ($FN = 2$, where smaller vans in snowfall were classified as passenger cars or failed to exceed the threshold); additionally, 6~\texttt{Truck} records appeared in the raw JSON output on the GPU due to 1~false positive van detection and the reassignment of 2~larger passenger cars into this class. The pedestrian walking outside the defined polygonal ROI was not counted on either platform ($0$~detections), confirming 100~\% effectiveness of the geometric filtering.
+\end{enumerate}
+
+\section{System Performance Evaluation}
+Operational parameters of both implementations were evaluated based on telemetry logs generated after completing video analysis (Table~\ref{tab:performance_eval}). Thanks to removing artificial throttling on both file-based inputs and deploying the identical \texttt{YOLOv8m} model at an input resolution of $640 \times 640$~px, the measured values reflect the true computational throughput of both software pipelines:
+
+\begin{itemize}
+    \item \textbf{On the Edge Platform (Raspberry Pi~5 + Hailo-8),} the native C/C++ GStreamer pipeline processed 4,957~frames in 168.65~s, achieving an average throughput of \textbf{29.39~FPS} (average frame processing time of \textbf{34.02~ms}).
+    \item \textbf{On the Reference GPU Platform (NVIDIA GeForce RTX~2050),} the asynchronous Python pipeline processed all 5,113~frames in 199.43~s, corresponding to an average throughput of \textbf{25.64~FPS} (average frame processing time of \textbf{39.00~ms}).
+\end{itemize}
+
+\begin{table}[H]
+    \centering
+    \small\renewcommand{\arraystretch}{1.2}
+    \setlength{\tabcolsep}{4pt}
+    \begin{tabular}{|l|c|c|}
+        \hline
+        \textbf{Measured Parameter} & \textbf{Edge (RPi 5 + Hailo-8)} & \textbf{Reference GPU (RTX 2050)} \\ \hline
+        Detection model used & \texttt{YOLOv8m} (INT8, HEF) & \texttt{YOLOv8m} (FP32/FP16, PT) \\ \hline
+        Input tensor resolution & $640 \times 640$~px & $640 \times 640$~px \\ \hline
+        Tracking algorithm and ROI & \texttt{hailotracker} + Polygon & ByteTrack + Polygon \\ \hline
+        Total processed frames & 4,957 & 5,113 \\ \hline
+        Frames with detections in ROI & 3,594 (72.5~\%) & 3,205 (62.7~\%) \\ \hline
+        Total execution time (\texttt{processing\_time}) & 168.65~s & 199.43~s \\ \hline
+        Average throughput (FPS) & \textbf{29.39~FPS} & \textbf{25.64~FPS} \\ \hline
+        Average frame processing time ($\text{FPS}^{-1}$) & \textbf{$\sim$34.02~ms} & \textbf{$\sim$39.00~ms} \\ \hline
+        \acs{CPU} utilization (Raspberry Pi 5) & 25--35~\% & -- \\ \hline
+        Typical power draw of the entire setup & $\sim$8--12~W & $> 100$~W \\ \hline
+    \end{tabular}
+    \caption{Overview of operational parameters for both test runs with the \texttt{YOLOv8m} model according to telemetry JSON logs.}
+    \label{tab:performance_eval}
+\end{table}
+
+\textbf{Throughput Analysis and Distinction from End-to-End Latency:} The measured data reveals a notable result: the low-power Raspberry Pi~5 edge node equipped with the Hailo-8 accelerator achieved higher overall throughput (29.39~FPS, pipeline step 34.02~ms) than the dedicated graphics card in the laptop (25.64~FPS, pipeline step 39.00~ms). This is due to the architectural difference in multimedia stream handling. Whereas on the Hailo-8 platform decoding, cropping, scaling, 8-bit inference, and H.264 encoding execute within pipelined C/C++ threads of the GStreamer framework with direct memory buffer passing, the reference Python pipeline on the PC incurs overhead from converting frames from PyAV into NumPy arrays, drawing overlays in OpenCV, and synchronously writing the output MP4 file via \texttt{cv2.VideoWriter}. Nevertheless, both platforms exceed the real-time throughput requirement (defined in Chapter~1.5 as at least 20~FPS, i.e., an average frame processing time below 50~ms) by a comfortable margin.
+
+From an architectural standpoint, however, this reciprocal of throughput ($\text{FPS}^{-1} = 34.02$~ms) must be strictly distinguished from total \textit{end-to-end} live stream latency (the delay between a physical event occurring in front of the \acs{IP} camera lens and the generation of an MQTT event). During live RTSP streaming, the \texttt{rtspsrc} element includes a network jitter buffer configured to \texttt{latency=150} (150~ms), placing total transmission and processing latency of the live channel at approximately 185--200~ms; owing to the \texttt{leaky=downstream} mode and \texttt{batch-size=1} parameter, this value does not accumulate over time.
+
+\textbf{Impact of the AI Accelerator and GStreamer on CPU Utilization:} A fundamental benefit of integrating the Hailo-8 module (26~TOPS) over the \acs{PCIe} bus is the near-complete offloading of the main \acs{ARM} Cortex-A76 processor on the Raspberry Pi~5 board. Whereas running the convolutional layers of the \texttt{YOLOv8m} model solely on the CPU would result in 100~\% utilization across all cores and a frame rate drop to roughly 1--2~FPS, utilizing the Hailo-8 accelerator alongside native C/C++ plugins of the GStreamer framework keeps average CPU utilization between just 25 and 35~\%. The processor only handles network RTSP stream decoding, geometric filtering in the Shapely library, and asynchronous JSON message publishing via MQTT, ensuring low thermal output and long-term operational stability at a fraction of the electrical power consumption ($\sim$8--12~W).

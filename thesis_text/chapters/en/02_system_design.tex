@@ -1,0 +1,170 @@
+\chapter{System Design}
+% tady popsat, jak jsme systém navrhovali.
+The design of the monitoring system stems from an analysis of operational requirements for continuous real-time video stream processing directly at the camera installation site. During conceptual design, a methodology of decomposing the system into five functionally independent layers interconnected via asynchronous communication channels was selected. This chapter sequentially defines functional and non-functional requirements, presents the overall distributed architecture, and justifies the selection of hardware components led by the Raspberry Pi~5 single-board computer and the Hailo-8 accelerator. Furthermore, it details the object-oriented application design using a \acs{UML} class diagram, the spatial vehicle filtering logic within a polygonal \acs{ROI} zone, the asynchronous message transmission mechanism via the \acs{MQTT} protocol, and the relational data model design in PostgreSQL, including indexing strategy and downstream analytical visualization.
+
+\section{System Requirements and Technology Selection}
+The proposed system is intended for automated road traffic analysis using computer vision methods. Its goal is the real-time detection and tracking of vehicles and the subsequent extraction of statistical data regarding their passages.
+
+The main functional requirements include:
+\begin{itemize}
+    \item detecting vehicles in an image sequence,
+    \item classifying detected vehicles into categories,
+    \item tracking classified objects across individual frames,
+    \item identifying the passage of classified objects through a defined Region of Interest (ROI),
+    \item storing detection events in a database,
+    \item visualizing aggregated statistics.
+\end{itemize}
+
+The system must be capable of real-time operation on an embedded device with constrained computational resources. For this reason, an architecture based on the \textit{edge computing} paradigm was designed, wherein neural network inference is executed directly on the device at the point of data acquisition~\cite{akira_edge_cloud}.
+
+\subsection{Software Technology Selection}
+Based on the defined functional and non-functional requirements, the technology stack summarized in Table~\ref{tab:tech_stack} was selected for the individual layers of the proposed architecture.
+
+\begin{table}[H]
+    \centering
+    \renewcommand{\arraystretch}{1.2}
+    \begin{tabular}{|l|l|}
+        \hline
+        \textbf{System Component} & \textbf{Selected Technology} \\ \hline
+        Operating System (Edge) & Raspberry Pi OS (Debian Linux)~\cite{raspberrypi_docs_2024} \\ \hline
+        Programming Language & Python 3.11~\cite{python_docs_313_2025} \\ \hline
+        Video Processing & GStreamer~\cite{gstreamer_docs} \\ \hline
+        AI Inference and Tracking & HailoRT + TAPPAS (YOLO)~\cite{tappas_user_guide_331, ultralytics_yolov8_docs} \\ \hline
+        Geometric ROI Filtering & Shapely~\cite{shapely_docs} \\ \hline
+        Communication Protocol & MQTT (Paho-MQTT)~\cite{mqtt_oasis_2019} \\ \hline
+        Database Storage & PostgreSQL + Psycopg~\cite{psycopg_docs_2025} \\ \hline
+        Backend and REST API & FastAPI + Pandas / NumPy~\cite{fastapi_docs, mckinney_pandas_2010, harris_numpy_2020} \\ \hline
+        Visualization Frontend & Streamlit + Plotly~\cite{streamlit_docs, plotly_docs_2015} \\ \hline
+    \end{tabular}
+    \caption{Overview of the technology stack of the proposed system.}
+    \label{tab:tech_stack}
+\end{table}
+
+The assignment of individual technologies into four functional layers of the system and the manner of their interconnection are illustrated in Figure~\ref{fig:tech_stack}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.85\textwidth]{images/tech_stack.pdf}
+    \caption{Layered assignment of selected technologies within the proposed system architecture.}
+    \label{fig:tech_stack}
+\end{figure}
+
+The selection of the listed technologies across the individual diagram layers is driven by the requirement for high image-processing throughput while maintaining low computational and memory overhead on the edge device:
+\begin{itemize}
+    \item \textbf{Raspberry Pi~OS (Debian Linux) and Python~3.11:} The foundation of the \textit{Edge} layer is the 64-bit Raspberry Pi~OS~\cite{raspberrypi_docs_2024}, which provides native support for the \acs{PCIe} bus and kernel drivers for the Hailo-8 accelerator. Python~3.11~\cite{python_docs_313_2025} was selected as the primary control and integration language of the application due to its extensive ecosystem of computer vision, data analytics, and networking libraries.
+    \item \textbf{GStreamer and HailoRT (TAPPAS):} Unlike conventional image processing in pure Python (e.g., reading frames in a loop using the OpenCV library~\cite{bradski_opencv_2000}), the GStreamer multimedia framework~\cite{gstreamer_docs} enables constructing a data pipeline in the \textit{Edge} layer from compiled C/C++ plugins. Decoding of the network \acs{RTSP} stream, resizing, \acs{YOLO} model inference~\cite{ultralytics_yolov8_docs} on the Hailo-8 accelerator via the TAPPAS libraries~\cite{tappas_user_guide_331}, and object tracking all execute with direct passing of memory buffers, eliminating unnecessary copying of image matrices into Python interpreter memory.
+    \item \textbf{Shapely:} In the \textit{Edge} layer, the Shapely library~\cite{shapely_docs} provides optimized planar geometric operations implemented in C (GEOS), enabling instantaneous evaluation of whether a vehicle's centroid lies inside an irregular polygonal ROI.
+    \item \textbf{MQTT Protocol (Paho-MQTT):} The lightweight binary MQTT protocol~\cite{mqtt_oasis_2019} ensures asynchronous metadata transmission in \acs{JSON} format within the \textit{communication} layer with minimal network overhead, completely decoupling the detection node from the database server.
+    \item \textbf{PostgreSQL and Psycopg:} The PostgreSQL relational database management system with the Psycopg adapter~\cite{psycopg_docs_2025} was chosen for the \textit{backend layer} owing to its reliability, native support for spatial and temporal data types, and efficient batch record insertion.
+    \item \textbf{FastAPI, Pandas, and NumPy:} The application core of the backend layer is built on the modern FastAPI web framework~\cite{fastapi_docs}, which exposes stored data via asynchronous \acs{HTTP} \acs{REST} endpoints (\texttt{GET} methods for reading statistics and \texttt{POST} methods for service control). In memory, it is complemented by the NumPy~\cite{harris_numpy_2020} and Pandas~\cite{mckinney_pandas_2010} libraries, which handle fast vectorized computations, filtering, and temporal resampling of traffic time series.
+    \item \textbf{Streamlit and Plotly:} The presentation layer is implemented using the Streamlit framework~\cite{streamlit_docs}, enabling the creation of reactive web dashboards directly in Python without writing separate frontend code in JavaScript. For chart rendering, it leverages the Plotly library~\cite{plotly_docs_2015}, providing interactive stacked bar charts and real-time traffic intensity histograms.
+    \item \textbf{Docker:} The Docker container platform~\cite{docker_docs} encapsulates the entire solution, guaranteeing full reproducibility and runtime environment isolation across devices.
+\end{itemize}
+
+\section{Hardware Selection}
+To ensure reliable operation of the complete solution, the hardware architecture is physically divided into an image acquisition unit and a computing node responsible for data processing.
+
+\textbf{Camera System:} To achieve sufficient detection quality, a Hikvision IP camera is utilized, enabling network transmission of the video stream via \acs{RTSP} or \acs{HTTP} protocols. Using an IP camera allows flexible placement of the sensor separate from the computing node while providing superior weather resistance compared to standard embedded camera modules.
+
+\textbf{Processing Unit:} A Raspberry Pi~5 was selected as the computing platform at the network edge (\textit{edge device}) receiving the local network video stream, offering a well-balanced trade-off between performance, power consumption, and acquisition cost~\cite{raspberrypi_docs_2024}. To deliver real-time neural network inference, it is equipped with a compatible dedicated Hailo-8 AI accelerator~\cite{raspberrypi_ai_kit}. This approach enables efficient on-site image processing without relying on cloud services.
+
+\textbf{Reference Computing Station (\acs{GPU}):} For model compilation (which is memory- and compute-intensive) and for conducting reference benchmark measurements with an unquantized YOLO model in full precision (FP32/FP16), an Acer Nitro~V~15 (ANV15-51) laptop equipped with a dedicated \textbf{NVIDIA GeForce RTX~2050} graphics card (Ampere architecture, 2,048~CUDA cores, 4~GB GDDR6 memory) was chosen. In the experimental section of this thesis, this platform serves as the reference baseline against the low-power edge node featuring the Hailo-8 accelerator.
+
+\section{Overall Architecture and Data Flow}
+
+The system architecture is designed as multi-layered, distributed, and modular. Individual components are separated according to their functional roles and communicate asynchronously via the lightweight \acs{MQTT} messaging protocol~\cite{mqtt_oasis_2019}. This separation enhances scalability, robustness, and loose coupling between components, aligning fully with modern computer-vision-based traffic monitoring architectures~\cite{zhou_traffic_survey_2024}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{images/architecture.pdf}
+    \caption{Proposed distributed system architecture and data flow direction across layers.}
+    \label{fig:architecture}
+\end{figure}
+
+Figure~\ref{fig:architecture} depicts the overall topology of the proposed solution. The system is organized into five functional layers through which the data flow sequentially passes:
+
+\begin{enumerate}
+    \item \textbf{Image Acquisition Layer (Network Interface):} The endpoint \acs{IP} camera provides a continuous video stream transmitted over the local network via the RTSP protocol (\textit{RTSP stream}).
+    \item \textbf{Video Processing Layer (Edge Layer):} Image data is ingested on the Raspberry Pi~5 edge device within a GStreamer pipeline, preprocessed, and fed to the YOLO detection model~\cite{redmon_yolo_2016} running on the Hailo-8 accelerator. A downstream tracking algorithm (based on \acs{SORT}~\cite{SORT_original_2016}) assigns unique identifiers to objects and evaluates their passage through the defined polygonal Region of Interest (ROI)~\cite{mdpi_roi_tracking_2022}. For testing and debugging purposes, this module can simultaneously broadcast the annotated video stream as an output RTSP feed or record it to an MP4 file.
+    \item \textbf{Communication Layer (MQTT Server):} Generated structured vehicle passage events are serialized into \acs{JSON} format and asynchronously published (\textit{sending JSON}) to a central MQTT broker~\cite{mqtt_oasis_2019}.
+    \item \textbf{Data and Backend Layer (Backend):} The data module (MQTT subscriber) maintains a bidirectional connection with the broker (\textit{listen / publish} for message subscription and control) and batch-inserts (\textit{writing batch}) incoming events into a normalized PostgreSQL relational database schema. The backend also includes a FastAPI application server that communicates bidirectionally with the database (\textit{query / reading}), issuing analytical \acs{SQL} queries and retrieving the resulting datasets.
+    \item \textbf{Application and Visualization Layer (Frontend):} A web dashboard built in Streamlit communicates bidirectionally with the FastAPI server via \acs{HTTP} (\textit{POST / GET})—fetching aggregated traffic statistics via \texttt{GET} requests and remotely starting or stopping the detection pipeline and database services via \texttt{POST} requests.
+\end{enumerate}
+
+Separating individual stages into standalone layers ensures high system modularity and minimal inter-component dependencies.
+\section{Software Module Design}
+
+\subsection{Object-Oriented Application Design (UML)}
+To ensure modularity, ease of testing, and future extensibility, the system's software codebase was designed using Object-Oriented Programming (\acs{OOP}). Individual functional units—ranging from video processing and the messaging middleware to database operations and the application interface—are encapsulated into standalone classes and modules (see Figure~\ref{fig:class_diagram}). This design enables running the detection pipeline either completely autonomously from the command line or managing it dynamically via the web interface.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[
+        page=1,
+        width=1\textwidth
+    ]{images/class_diagram_2.pdf}
+    \caption{UML class diagram of the proposed traffic monitoring system.}
+    \label{fig:class_diagram}
+\end{figure}
+
+The software application structure is divided into the following layers and key classes:
+\begin{enumerate}
+    \item \textbf{Edge Layer (\texttt{Edge}):} Executes on the edge device and handles image acquisition, inference, and event dispatch:
+    \begin{itemize}
+        \item \texttt{HailoTrackerPipeline} -- The central controller class of the detection module. It encapsulates the construction of the multimedia pipeline (\texttt{Gst.Pipeline}), the main event loop (\texttt{GLib.MainLoop}), interaction with external \texttt{GStreamerHailo} elements (\texttt{hailonet}, \texttt{hailofilter}, \\ \texttt{hailotracker}), and callback registration (\texttt{buffer\_probe\_callback}). It also maintains the geometric definition of the Region of Interest (\texttt{zone\_polygon}) and the set of already transmitted identifiers (\texttt{sent\_track\_ids}).
+        \item \texttt{DetectionData} -- A thread-safe data structure utilizing a synchronization lock (\texttt{Lock}) to store current detections, frame counts, and generate overlay text (\texttt{get\_count\_overlay\_text}).
+        \item \texttt{VideoStatistics} and \texttt{RTSPServer} -- Optional compositionally bound classes (with multiplicity \texttt{0..1}). \texttt{VideoStatistics} aggregates summary metrics during offline video analysis, whereas \texttt{RTSPServer} enables streaming annotated frames over the network via an \texttt{appsrc} element.
+        \item \texttt{MQTTPublisher} -- A universal communication class encapsulating an MQTT protocol client. On the edge pipeline side, it publishes serialized detection dictionaries to the external \texttt{MQTTBroker} node (topic \texttt{videoanalyza}), while on the server side it operates as a subscriber forwarding incoming messages to the \texttt{on\_message} method.
+    \end{itemize}
+    
+    \item \textbf{Backend Layer (\texttt{Backend}):} Manages persistent data storage, database connection pooling, and the application programming interface:
+    \begin{itemize}
+        \item \texttt{PostgreDatabaseManager} -- The class responsible for persisting and querying data from the external \texttt{PostgreSQL} database system. It utilizes a threaded connection pool \\ (\texttt{ThreadedConnectionPool}), parses incoming MQTT messages, executes batch record insertions (\texttt{insert\_batch\_detections}), and provides aggregation methods for analytical and health-status queries.
+        \item \texttt{FastAPIApp} -- The application module exposing REST API endpoints for reading database statistics (\texttt{get\_detections}, \texttt{get\_statistics}) while also enabling remote starting and stopping of the detection pipeline in a dedicated background thread (\texttt{Thread}).
+    \end{itemize}
+
+    \item \textbf{Presentation Layer (\texttt{Frontend}):}
+    \begin{itemize}
+        \item \texttt{StreamlitDashboard} -- The presentation module communicating with \texttt{FastAPIApp} via HTTP REST. It handles data retrieval (\texttt{fetch\_detections}, \\ \texttt{fetch\_statistics}), interactive chart rendering, and user-facing system control.
+    \end{itemize}
+\end{enumerate}
+
+\subsection{Detection Module and Counting Logic (ROI)}
+The detection module is built upon a \acs{YOLO}-type convolutional neural network enabling rapid object localization and classification within an image~\cite{redmon_yolo_2016}. For subsequent tracking of these objects across frames, an algorithm based on \acs{SORT}~\cite{SORT_original_2016} (within the hardware-optimized \texttt{hailotracker} module), or alternatively \acs{DeepSORT}~\cite{wojke_deepsort_2017} or ByteTrack, is employed. Each tracked object is thus assigned a unique identifier (\acs{ID}) maintained throughout its presence in the scene.
+
+\textbf{Detection Zone Logic (ROI):}
+To filter and count relevant vehicles, a virtual Region of Interest (\acs{ROI}) shaped as a general polygon is defined within the image~\cite{mdpi_roi_tracking_2022}. This polygonal representation (implemented using the Shapely geometric library) allows precise delineation of the monitored traffic lane at the roundabout exit and filters out irrelevant detections outside the roadway. A vehicle is counted at the moment the geometric center (centroid) of its bounding box falls inside the defined polygon. To prevent duplicate counting of the same vehicle across consecutive frames, the system maintains an in-memory set of already processed identifiers (\texttt{track\_id}) and dispatches each unique vehicle for processing only once.
+
+\subsection{Data Stream Processing and Asynchronous Transmission}
+To enable the edge device to process the video stream in real time without frame drops, internal data handling is designed to be strictly decoupled at both the multimedia processing and network communication levels:
+
+\begin{enumerate}
+    \item \textbf{Pipelined Image Processing (GStreamer Pipeline):} Decoding of the network \acs{RTSP} stream, resizing to $640 \times 640$~pixels, neural network inference on the Hailo-8 chip (from the compiled binary \acs{HEF} file), and tracking ID assignment are structured as a continuous pipeline in the native C/C++ GStreamer framework. The Python control layer does not directly manipulate image matrices; instead, it extracts generated textual detection metadata via an asynchronous callback (\textit{buffer probe}).
+    \item \textbf{Asynchronous Metadata Transmission (MQTT Design):} Performing synchronous writes directly to a remote database from the video-processing thread would block the compute pipeline whenever network latency occurs. Consequently, data transmission follows the \textit{Publish/Subscribe} pattern using the \acs{MQTT} protocol~\cite{mqtt_oasis_2019}. As soon as a vehicle traverses the polygonal ROI zone, the detection module constructs a lightweight \acs{JSON} payload (containing class ID and name, \textit{confidence} score, bounding box coordinates \texttt{bbox}, tracking \texttt{track\_id}, and \texttt{timestamp}) and publishes it in a non-blocking manner to the MQTT broker under the topic \texttt{/videoanalyza}.
+    \item \textbf{Batch Persistence and Query Serving (\acs{REST} \acs{API}):} On the server side, an independent service (subscriber) consumes messages from the MQTT broker. To minimize database transaction overhead during heavy traffic, connection pooling and batch insertion (\textit{batch insert}) are utilized. Sitting atop the database is a FastAPI backend server that exposes pre-aggregated statistical data via REST API endpoints to the presentation layer (Streamlit dashboard) while also permitting remote control of the detection pipeline state.
+\end{enumerate}
+
+\subsection{Database Storage and Presentation Layer Design}
+Structured detection events received from the MQTT broker are persistently stored in the PostgreSQL relational database management system~\cite{psycopg_docs_2025}. To ensure data integrity, eliminate redundancy (satisfying Third Normal Form -- 3NF), and execute analytical queries efficiently, a normalized relational data model was designed. Rather than storing repeating text strings in a single flat table, the schema is decomposed into seven entities linked by foreign keys, as illustrated in the Entity-Relationship (\acs{ER}) diagram in Figure~\ref{fig:erd}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.95\textwidth]{images/erd_diagram.png}
+    \caption{Entity-Relationship (ER) diagram of the normalized database schema.}
+    \label{fig:erd}
+\end{figure}
+
+The proposed schema comprises a central table of detection events and six supporting dimensional and lookup tables:
+\begin{itemize}
+    \item \textbf{\texttt{detection} (Central Detection Table):} Stores records of individual detections over time. Its primary key is \texttt{id\_detection} (\texttt{BIGINT}). The recording timestamp with time-zone precision is stored in the \texttt{time} (\texttt{TIMESTAMPTZ}) attribute. To conserve storage space, the prediction \texttt{confidence} score is stored as a 2-byte integer \\(\texttt{SMALLINT}) representing percentage confidence (0--100). Via foreign keys with $N:1$ cardinality, the table links to the class lookup table (\texttt{id\_coconame}), tracked trajectory (\texttt{id\_track}), computing node (\texttt{id\_edge\_device}), source frame (\texttt{id\_frame}), and spatial position (\texttt{id\_position}).
+    \item \textbf{\texttt{coconames} (Detected Class Lookup Table):} Maps the integer class identifier \\\texttt{id\_coconame} (\texttt{INT}) to the textual category name defined by the \acs{COCO} dataset in the \texttt{class\_name} attribute (\texttt{TEXT}, e.g., \texttt{car}, \texttt{bus}, \texttt{truck}, \texttt{person}). Extracting class names into a separate lookup table substantially reduces the storage footprint of the main table.
+    \item \textbf{\texttt{track} (Tracked Trajectory Registry):} Represents unique physical objects tracked over time under the identifier \texttt{id\_track} (\texttt{BIGINT}). The \texttt{first\_time} and \texttt{last\_time} (\texttt{TIMESTAMPTZ}) attributes record the exact timestamps of the vehicle's first and last appearance in the scene, allowing the analytical layer to directly compute vehicle dwell time within the Region of Interest.
+    \item \textbf{\texttt{position} (Spatial Object Localization):} Stores bounding box geometry under the primary key \texttt{id\_position} (\texttt{BIGINT}). Instead of four separate floating-point columns, it leverages PostgreSQL's native geometric data type \texttt{POINT} (attribute \texttt{X1Y1} defines the top-left corner coordinates and \texttt{X2Y2} defines the bottom-right corner coordinates of the detected object).
+    \item \textbf{\texttt{frame} and \texttt{video\_source} (Frame and Camera Registry):} The \texttt{frame} table uniquely identifies each processed video frame via the primary key \texttt{id\_frame} (\texttt{BIGINT}) and references the \texttt{video\_source} table through the foreign key \texttt{id\_video\_source} (\texttt{INT}), which records the specific video source in the \texttt{camera} attribute (\texttt{TEXT}, such as an \acs{IP} camera identifier or file path).
+    \item \textbf{\texttt{edge\_device} (Computing Node Lookup Table):} Registers endpoint devices under the primary key \texttt{id\_edge\_device} (\texttt{INT}), the deployed detection model name in \texttt{model\_name} (\texttt{TEXT}, e.g., \texttt{yolov8m}), and the computing unit identifier in \texttt{device\_name} (\texttt{TEXT}). This table ensures full readiness for horizontal scaling across multiple traffic locations and comparing different model versions.
+\end{itemize}
+
+\textbf{Indexing:} Given the nature of analytical queries, B-tree indexes are defined on foreign keys and the temporal attributes \texttt{time} (in the \texttt{detection} table) and \texttt{first\_time} (in the \texttt{track} table). Using a descending index on timestamps optimizes queries for the most recent vehicle passages and time-window aggregations for the visualization dashboard.
+
+\subsection{Analytical Interface and Data Visualization Design}
+To expose stored traffic data to the end user, an asynchronous REST API built on the FastAPI framework~\cite{fastapi_docs} sits above the database layer, decoupling data access logic from presentation. Numerical transformations, computation of key performance indicators (total passages, average detection confidence, database storage utilization), and temporal aggregations into configurable intervals are handled by the NumPy~\cite{harris_numpy_2020} and Pandas~\cite{mckinney_pandas_2010} libraries. The end-user web interface is built with the Streamlit framework~\cite{streamlit_docs} combined with the Plotly charting library~\cite{plotly_docs_2015} to provide both an analytical overview (time-series stacked bar charts, vehicle class breakdowns, and summary metrics over a selected interval) and a \textit{System Control} panel for remotely starting and stopping the detection pipeline and monitoring database connection status.

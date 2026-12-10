@@ -1,0 +1,241 @@
+\chapter{System Implementation}
+This chapter describes the practical software implementation of the proposed traffic monitoring system in Python~3.11~\cite{python_docs_313_2025}. Due to their length, complete procedures for installing the operating system, system dependencies, drivers, and configuring automatic service startup are moved to the external appendices in the electronic archive of the thesis (see Appendix~\ref{app:external}), where they are clearly divided into the configuration of the edge device (Raspberry Pi~5 with the Hailo-8 accelerator) and the configuration of the reference station (PC with a~\acs{GPU}).
+
+The first part of this chapter focuses on source code modularization, management of sensitive credentials using environment variables, and containerization in Docker~\cite{docker_docs}. This is followed by the preparation procedure for the \acs{YOLO} detection model---from exporting weights to the intermediate \acs{ONNX} format, through Post-Training Quantization (\acs{PTQ}), to compiling the binary \acs{HEF} file for the Hailo-8 accelerator. The core part of the chapter describes the construction of the multimedia pipeline in the GStreamer framework~\cite{gstreamer_docs}, extraction of detection metadata from frame buffers, geometric evaluation of vehicle passages using the Shapely library~\cite{shapely_docs}, and implementation of asynchronous event publishing via the \acs{MQTT} protocol~\cite{mqtt_oasis_2019} to a PostgreSQL database~\cite{psycopg_docs_2025} and a web interface built with the FastAPI~\cite{fastapi_docs} and Streamlit~\cite{streamlit_docs} frameworks.
+
+\section{Code Modularization, Configuration Management, and Containerization}
+To ensure code maintainability and eliminate duplication between the edge device (\texttt{rpi\_src/}) and the reference workstation (\texttt{pc\_src/}), shared infrastructure was extracted into a common package (\texttt{common/}). This module encapsulates database connection management (\texttt{PostgreDatabaseManager}), the communication client (\texttt{MQTTPublisher}), and centralized configuration loading (\texttt{config.py}). The web component on the edge device was likewise separated into a standalone backend server (\texttt{API\_with\_streamlit.py}) and a presentation interface (\texttt{streamlit\_dashboard.py}).
+
+From a cybersecurity perspective, all sensitive credentials (PostgreSQL database passwords, MQTT broker access credentials, and authentication URLs for \acs{RTSP} camera streams) are decoupled from the source code and loaded dynamically from environment variables via a~\texttt{.env} file (only an anonymized template, \texttt{.env.example}, is versioned in the repository).
+
+To facilitate experiment reproducibility and rapid deployment without requiring manual dependency installation (described in External Appendix~\ref{app:external}), containerization support was implemented using the Docker platform~\cite{docker_docs} and Docker Compose:
+\begin{itemize}
+    \item \textbf{Containerized Reference Environment (\texttt{pc\_src/docker-compose.yml}):} Defines a complete service stack comprising a PostgreSQL database (with automatic schema initialization via the \texttt{init\_hailo.sql} script) and an NVIDIA GPU-accelerated compute container for executing the reference detection script.
+    \item \textbf{Simulation Environment (\texttt{rpi\_src/docker/}):} Enables testing end-to-end data flow (from simulated MQTT event publishing through the database layer to rendering in the web dashboard) inside isolated containers, even on machines without a physically attached Hailo-8 accelerator. To ensure deterministic builds and protect against unintended changes in base image contents under the same text tag, the base images in \texttt{Dockerfile.pipeline} and \texttt{Dockerfile.api} are pinned not only by specific version tags, but also by their SHA-256 cryptographic digests.
+    \item \textbf{Automated Testing and CI/CD Pipeline (\texttt{tests/}, \texttt{.github/workflows/}):} To verify the reliability of core components, a suite of unit tests (\texttt{test\_common.py}) was created using the \texttt{pytest} framework to test configuration loading, RTSP and database connection string construction, and the geometric logic for determining point-in-polygon inclusion within the \acs{ROI}. Together with syntax validation of Docker Compose files and Kubernetes manifests, these tests are executed automatically upon every code change within a GitHub Actions CI/CD pipeline (\texttt{ci.yml}).
+\end{itemize}
+
+\section{Detection Model Preparation and Compilation}
+\subsection{Model Variant Selection and Preprocessing}
+Within the implementation, the detection model was not trained from scratch; instead, a pretrained \texttt{YOLOv8m} model (trained on the reference \acs{COCO} dataset~\cite{lin_coco_2014}) was utilized and selected for final system deployment. To run the model on the Hailo-8 accelerator, one can either perform custom compilation into the binary HEF (\textit{Hailo Executable Format}) using the Hailo Dataflow Compiler (\acs{DFC})~\cite{hailo_dfc_docs}, or leverage officially precompiled models from the Hailo RPi5 Examples repository~\cite{hailo_rpi5_examples}.
+
+During development, custom variants of \texttt{YOLOv8n}, \texttt{YOLOv8s}, and \texttt{YOLOv8m} were experimentally compiled and tested (compilation scripts and procedures are documented below and included in the \texttt{rpi\_src/model\_compile/} directory). However, upon running these custom-compiled HEF files in the detection pipeline, an incompatibility in the output post-processing layers with the target runtime caused inference to fall back from the Hailo-8 accelerator to the main processor (\acs{CPU}), achieving a throughput of only around 2~\acs{FPS}. For final deployment and benchmarking, the officially preprocessed and fully hardware-accelerated \texttt{yolov8m.hef} variant from the \texttt{hailo-rpi5-examples} library~\cite{hailo_rpi5_examples} was therefore chosen, offering an optimal trade-off between inference speed and detection accuracy for distant vehicles. Prior to inference, input frames are always resized to a resolution of $640 \times 640$~pixels and converted into the \acs{RGB} color format.
+
+\subsection{Exporting the Model to ONNX Format}
+The first step in preparing the model for the Hailo DFC compiler is converting model weights from the native PyTorch format (\texttt{.pt}) into the standardized intermediate ONNX (\textit{Open Neural Network Exchange}) format. The export was performed using the Ultralytics library~\cite{yolov8_ultralytics} with a fixed input size and computational graph simplification (Listing~\ref{lst:onnx_export}).
+
+\begin{lstlisting}[language=Python, caption={Exporting the YOLOv8m model to ONNX format.}, label={lst:onnx_export}]
+from ultralytics import YOLO
+model = YOLO("yolov8m.pt")
+model.export(
+    format="onnx",
+    imgsz=640,
+    opset=11,
+    simplify=True
+)
+\end{lstlisting}
+
+The output of this step is the \texttt{yolov8m.onnx} file, which serves as the direct input for Hailo optimization tools.
+
+\subsection{Quantization and Compilation to HEF Format}
+Converting the ONNX model into the executable HEF format was carried out using the \texttt{hailomz} tool from the Hailo Model Zoo library~\cite{hailo_model_zoo}. This process comprises four phases:
+\begin{enumerate}
+    \item parsing the ONNX graph into the intermediate HAR (\textit{Hailo Archive}) format,
+    \item optimizing and quantizing weights from 32-bit floating-point (FP32) to 8-bit integers (INT8),
+    \item allocating hardware compute resources of the target chip,
+    \item generating the final binary HEF file.
+\end{enumerate}
+
+To properly execute Post-Training Quantization (PTQ) into INT8 format, the compiler requires a calibration dataset on the order of hundreds to thousands of images to analyze the statistical distribution of activations across individual layers. For this purpose, the validation split of the COCO dataset (\texttt{val2017}), containing 5,000 images~\cite{lin_coco_2014}, was utilized. Due to the high computational and memory demands of the compilation process (which takes tens of minutes), this step was executed on an external workstation using the command shown in Listing~\ref{lst:hailo_compile}.
+
+\begin{lstlisting}[language=bash, caption={Compiling the YOLOv8m model using the Hailo Model Zoo tool.}, label={lst:hailo_compile}]
+hailomz compile yolov8m \
+    --hw-arch hailo8 \
+    --calib-path ./coco_val2017 \
+    --classes 80
+\end{lstlisting}
+
+Although custom compilation produced valid \texttt{.hef} files, due to the aforementioned performance drop caused by incomplete graph mapping onto the accelerator ($\sim$2~FPS when executing on the CPU), the reference precompiled \texttt{yolov8m.hef} file from the official repository~\cite{hailo_rpi5_examples} was deployed for production operation on the Raspberry Pi~5, fully utilizing the hardware resources of the Hailo-8 chip at low latency and power consumption.
+
+\section{Video Processing and Detection Implementation}
+\subsection{GStreamer Pipeline Construction}
+Real-time video stream processing is built by chaining plugins within the GStreamer framework~\cite{gstreamer_docs}. The pipeline connects to the IP camera via the RTSP protocol, performs hardware- or software-accelerated decoding of the compressed H.264 stream, scales the image to $640 \times 640$~pixels, and passes it to specialized Hailo elements (Listing~\ref{lst:gst_pipeline}).
+
+
+\begin{lstlisting}[language=Python, caption={Simplified GStreamer pipeline construction.}, label={lst:gst_pipeline}]
+pipeline_str = (
+    "rtspsrc location=rtsp://CAMERA_IP latency=150 "
+    "! rtph264depay ! h264parse ! avdec_h264 "
+    "! videoconvert ! videoscale "
+    "! video/x-raw,width=640,height=640,format=RGB "
+    "! hailonet hef-path=yolov8m.hef batch-size=1 "
+    "nms-score-threshold=0.6 nms-iou-threshold=0.5 "
+    "! hailofilter function-name=yolov8m "
+    "! hailotracker iou-thr=0.5 "
+    "! videoconvert ! fakesink"
+)
+\end{lstlisting}
+
+Inference on the accelerator is handled by the \texttt{hailonet} element. The \texttt{batch-size=1} parameter guarantees that each incoming frame is processed immediately without waiting to fill a multi-frame batch, thereby minimizing latency. The \texttt{nms-score-threshold} and \texttt{nms-iou-threshold} parameters configure the \textit{Non-Maximum Suppression} (\acs{NMS}) algorithm, which filters out low-confidence detections and eliminates multiple overlapping bounding boxes over the same vehicle. The subsequent \texttt{hailofilter} element performs tensor post-processing, and the \texttt{hailotracker} module—operating on the principles of the \acs{SORT} algorithm~\cite{SORT_original_2016} (combining a Kalman filter with \acs{IoU}-based association)—assigns tracking identifiers to objects based on bounding-box overlap (\texttt{iou-thr=0.5})~\cite{tappas_user_guide_331}.
+
+For debugging or parallel video recording purposes, the pipeline output can be branched at the end using the \texttt{tee} element, which duplicates the data stream into multiple independent branches, enabling concurrent processing such as simultaneous live streaming and video recording (Listing~\ref{lst:gst_tee}).
+
+\begin{lstlisting}[language=Python, caption={Branching pipeline output using the tee element.}, label={lst:gst_tee}]
+pipeline_str += "! tee name=t "
+pipeline_str += (
+    "t. ! queue ! appsink name=rtsp_sink "
+    "t. ! queue ! x264enc ! mp4mux ! filesink location=output.mp4"
+)
+\end{lstlisting}
+
+To prevent memory saturation and progressive latency buildup during potential compute fluctuations, buffer queues (\texttt{queue}) configured with \texttt{leaky=downstream} are inserted between key pipeline stages to decouple processing phases into separate threads. Under overload conditions, a leaky queue automatically drops the oldest unprocessed frames and prioritizes the most recent camera frame.
+
+\subsection{Metadata Extraction Using Buffer Probe}
+To avoid copying full video frames from GStreamer into Python memory, a \textit{buffer probe} mechanism is employed to read detection results. A callback function is registered on the source pad (\texttt{src} pad) of the \texttt{hailotracker} element and triggers automatically as each frame passes through (Listing~\ref{lst:buffer_probe}).
+
+\begin{lstlisting}[language=Python, caption={Registering a buffer probe on the tracking module output.}, label={lst:buffer_probe}]
+hailotracker = self.pipeline.get_by_name('hailotracker')
+pad = hailotracker.get_static_pad('src')
+pad.add_probe(Gst.PadProbeType.BUFFER, self.buffer_probe_callback)
+\end{lstlisting}
+
+Inside the callback function, objects of type \texttt{HAILO\_DETECTION}—carrying information on the detected class, confidence score, bounding box coordinates, and assigned tracking identifier—are extracted directly from the GStreamer memory buffer via the Hailo API (Listing~\ref{lst:meta_extract}).
+
+\begin{lstlisting}[language=Python, caption={Extracting detection metadata from a GStreamer buffer.}, label={lst:meta_extract}]
+buffer = info.get_buffer()
+roi = get_roi_from_buffer(buffer)
+hailo_detections = roi.get_objects_typed(HAILO_DETECTION)
+
+for detection in hailo_detections:
+    label = detection.get_label()
+    confidence = detection.get_confidence()
+\end{lstlisting}
+
+\subsection{Filtering in a Polygonal Zone (ROI) and Duplicate Elimination}
+For each detected vehicle, the geometric center $(c_x, c_y)$ of its bounding box is first computed. Using the \texttt{Shapely} geometric library~\cite{shapely_docs}, the system then tests whether this point lies inside the user-defined Region of Interest polygon (Listing~\ref{lst:roi_shapely}).
+
+\begin{lstlisting}[language=Python, caption={Filtering detections within a defined polygonal ROI zone.}, label={lst:roi_shapely}]
+# Bounding box center determination
+cx = bbox.xmin() + bbox.width() * 0.5
+cy = bbox.ymin() + bbox.height() * 0.5
+
+# Check if object is in zone
+detection_point = Point(cx, cy)
+if not self.zone_polygon.contains(detection_point):
+    continue
+\end{lstlisting}
+
+Because a vehicle traversing the ROI zone is captured across dozens of consecutive frames, preventing duplicate counting is essential. The application therefore maintains an in-memory set of already dispatched identifiers, \texttt{sent\_track\_ids}. If a given \texttt{tracking\_id} is already present in the set, the detection is skipped (Listing~\ref{lst:dedup}).
+
+\begin{lstlisting}[language=Python, caption={Preventing duplicate dispatch of the same vehicle.}, label={lst:dedup}]
+if tracking_id in self.sent_track_ids:
+    continue
+
+self._mark_sent(tracking_id)
+\end{lstlisting}
+
+Since the GStreamer callback function executes in a separate thread, updates to shared application state variables are guarded by a synchronization lock (\texttt{Lock}), ensuring thread safety:
+
+\begin{lstlisting}[language=Python, caption={Thread-safe updating of detection data.}]
+with self.lock:
+    self.detections = detections
+    self.frame_count = frame_count
+    self.timestamp = datetime.now().isoformat()
+\end{lstlisting}
+
+\subsection{Throughput Measurement (FPS)}
+To continuously monitor pipeline performance, average frame throughput in \acs{FPS} is calculated directly within the callback function according to the formula defined in Section~\ref{sec:evaluation_methodology}, as the ratio of total processed frames since measurement start to elapsed time in seconds (Listing~\ref{lst:fps_calc}).
+
+\begin{lstlisting}[language=Python, caption={Continuous FPS calculation during pipeline execution.}, label={lst:fps_calc}]
+self.frame_count += 1
+elapsed_time = time.time() - self.start_time
+fps = self.frame_count / elapsed_time
+\end{lstlisting}
+
+\subsection{Implementation of the Reference GPU Detection Script}
+To enable comparable reference benchmarking on a GPU-equipped personal computer, the script \texttt{yoloTrafficDetectionSystem\_PC\_GPU.py} was implemented in the \texttt{pc\_src/} directory. Instead of the GStreamer framework, it uses the \texttt{PyAV} library in a dedicated thread with a lossless buffer queue (\texttt{queue.Queue}) for video reading and decoding. Inference of the \texttt{yolov8m.pt} model and object tracking via the ByteTrack algorithm (configured in \texttt{bytetrack.yaml}) are driven by invoking the \texttt{model.track(persist=True)} method from the Ultralytics library~\cite{yolov8_ultralytics}. Subsequent bounding-box centroid calculation, passage filtering through the pentagonal ROI zone via Shapely~\cite{shapely_docs}, and export of summary telemetry statistics to \acs{JSON} format (via the \texttt{traffic\_stats.py} module) share identical logic with the edge device.
+
+\section{Data Communication, Storage, and Visualization}
+
+\subsection{Publishing Events via MQTT}
+Newly recorded vehicle passages through the ROI zone are formatted into a dictionary containing the class identifier and name, confidence score, bounding box coordinates, tracking ID, and timestamp. Whenever the list contains new events and the connection to the MQTT~\cite{mqtt_oasis_2019} broker is active, the data is serialized into JSON format and published to the designated topic (Listing~\ref{lst:mqtt_pub}).
+
+\begin{lstlisting}[language=Python, caption={Constructing and publishing detection events via MQTT.}, label={lst:mqtt_pub}]
+detection_dict = {
+    "class_id": class_id,
+    "class_name": label,
+    "confidence": float(confidence),
+    "bbox": bbox_coords,
+    "track_id": tracking_id,
+    "timestamp": current_timestamp
+}
+
+detection_list.append(detection_dict)
+
+if detection_list and self.mqtt_publisher.connected:
+    self.mqtt_publisher.publish(detection_list)
+\end{lstlisting}
+
+The \texttt{track\_id} identifier is marked as processed only once the message has been successfully handed off to the communication module, ensuring that no detections are lost during transient connection interruptions.
+
+\subsection{Batch Storage in the PostgreSQL Database}
+On the server side, an independent process (MQTT subscriber) consumes incoming messages. To maintain high throughput when communicating with the PostgreSQL database, the application utilizes \textit{connection pooling} (reusing open database connections). Actual data persistence—which in the prototype writes to a denormalized operational \texttt{detections} table derived from the conceptual \acs{ER} schema in Figure~\ref{fig:erd} to maximize batch insertion speed—is implemented using the \texttt{execute\_batch} function from the Psycopg library~\cite{psycopg_docs_2025}, enabling insertion of up to 100~records within a single database transaction (Listing~\ref{lst:db_batch}).
+
+\begin{lstlisting}[language=Python, caption={Batch insertion of detection records into the PostgreSQL database.}, label={lst:db_batch}]
+query = """
+INSERT INTO detections
+(timestamp_, frame_id, class_name, confidence, x1, y1, x2, y2, track_id)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+"""
+execute_batch(cursor, query, data, page_size=100)
+conn.commit()
+\end{lstlisting}
+
+\subsection{Application Interface Implementation}
+Exposing stored records from the PostgreSQL database to the presentation layer is handled by the backend server (\texttt{API\_with\_streamlit.py}) via asynchronous \acs{REST} \acs{API} endpoints in the FastAPI framework~\cite{fastapi_docs} (Listing~\ref{lst:fastapi_endpoint}). In addition to querying recent detections (\texttt{/api/detections}) and summary statistics (\texttt{/api/statistics}), the server provides control endpoints for remotely starting and stopping the detection pipeline.
+
+\begin{lstlisting}[language=Python, caption={Implementation of a REST API endpoint in FastAPI for reading detections.}, label={lst:fastapi_endpoint}]
+@app.get("/api/detections", response_model=List[DetectionResponse])
+async def get_detections(minutes: int = 5, limit: int = 100):
+    if db is None:
+        raise HTTPException(status_code=503, detail="Database not initialized")
+    detections = db.get_recent_detections(minutes=minutes, limit=limit)
+    return [DetectionResponse(**dict(d)) for d in detections]
+\end{lstlisting}
+
+\subsection{Visualization Dashboard Implementation}
+The user interface (\texttt{streamlit\_dashboard.py}) is built in the Streamlit framework~\cite{streamlit_docs} and fetches data from the backend over \acs{HTTP}. Received JSON payloads are converted into a Pandas \texttt{DataFrame}~\cite{mckinney_pandas_2010}, where timestamps are cast to the \texttt{datetime} data type.
+
+For dynamic temporal analysis of traffic evolution, the application employs the \texttt{resample()} method, allowing users to adjust the aggregation window width (e.g., 1~minute, 10~minutes, 1~hour) both globally and per vehicle category (Listing~\ref{lst:pandas_resample}).
+
+\begin{lstlisting}[language=Python, caption={Temporal aggregation of detections by vehicle class in Pandas.}, label={lst:pandas_resample}]
+df_timeline = df.set_index("timestamp")
+
+df_class_timeline = (
+    df_timeline.groupby('class_name')
+    .resample(selected_interval)
+    .size()
+    .reset_index(name="count")
+)
+\end{lstlisting}
+
+The aggregated time series is then rendered using the Plotly library~\cite{plotly_docs_2015} as a stacked bar chart, clearly displaying total traffic intensity alongside the proportional breakdown of individual vehicle types across each time interval (Listing~\ref{lst:plotly_bar}).
+
+\begin{lstlisting}[language=Python, caption={Generating a stacked bar chart using Plotly.}, label={lst:plotly_bar}]
+fig = px.bar(
+    df_class_timeline,
+    x="timestamp",
+    y="count",
+    color="class_name",
+    barmode="stack"
+)
+\end{lstlisting}
+
+The screenshot in Figure~\ref{fig:visualisation_dashboard} captures the output from a long-term test deployment of the system at a real traffic node. In the left status panel (\textit{System Control}), an active connection to the PostgreSQL database (\texttt{CONNECTED}) is visible, with \textbf{350,983~detection records} cumulatively stored since data collection began; thanks to storing purely textual and numerical metadata without raw images, the entire database occupies only \textbf{129~MB} of disk space. The main analytical pane displays a 24-hour overview with hourly aggregation, during which the system logged \textbf{12,605~detections} with an average confidence score (\textit{Avg Confidence}) of \textbf{74.74~\%}. The stacked bar chart clearly illustrates the natural diurnal traffic rhythm---from minimal nighttime volume between 00:00 and 04:00, through the morning and midday rush hours, to the gradual evening decline---with color-coded breakdowns for passenger cars (\texttt{car}), trucks (\texttt{truck}), buses (\texttt{bus}), motorcycles (\texttt{motorcycle}), and pedestrians (\texttt{person}).
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.95\textwidth]{images/visualisation_dashboard.png}
+    \caption{Example of the implemented system visualization dashboard.}
+    \label{fig:visualisation_dashboard}
+\end{figure}
