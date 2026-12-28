@@ -1,170 +1,258 @@
-# Docker deployment simulation
-Runs the whole traffic-detection system as a set of containers: a simulated IP camera streaming `videos/sample_video.mp4`, the Hailo detection pipeline, a PostgreSQL database, a service that stores MQTT detections in the database, the FastAPI backend, and the Streamlit dashboard.
+# Docker deployment
+Runs the traffic-detection system as a set of Docker containers: PostgreSQL, optional bundled Mosquitto MQTT broker, optional simulated IP camera (`videos/sample_video.mp4`), the Hailo-8 detection pipeline, an MQTT-to-PostgreSQL subscriber, the FastAPI backend, and the Streamlit dashboard.
 
-All commands below are run from the **repository root**, because that is where the `.env` file and the `videos/` folder live. Paths inside `rpi_src/docker/docker-compose.yml` are relative to the `rpi_src/docker/` folder, so the repository root is referenced through `../..`.
+All commands below are run from the **repository root**, because that is where the `.env` file, `models/`, and `videos/` folders live. Paths inside `rpi_src/docker/docker-compose.yml` are relative to `rpi_src/docker/`, so the repository root is referenced via `../..`.
 
 ## Architecture
-
+Default **Hailo edge mode (`--profile hailo`)** processes `videos/sample_video.mp4` directly inside `ai_pipeline`, serves the annotated H.264 stream on port `8554` (`/hailo_stream`), and publishes detection metadata to MQTT:
+```text
+  videos/sample_video.mp4 (baked into image)
+         │
+         ▼
+    ai_pipeline ──RTSP (/hailo_stream :8554)──▶ ffplay / VLC (TCP)
+    (GStreamer + Hailo-8, network_mode: host)
+         │
+         └──MQTT──▶ mqtt broker (bundled-mqtt :1883 or external TLS broker)
+                        │
+                        ▼ subscribe
+                   db_subscriber ──SQL──▶ postgres (:5432 internal / :5433 host)
+                                              ▲
+                                              │ SQL
+                    dashboard ──HTTP──▶ api ──┘
+                    (Streamlit :8501)   (FastAPI :8000)
 ```
-    camera_sim ──RTSP──▶ rtsp_server ──RTSP──▶ ai_pipeline ──MQTT (TLS)──▶ external broker
-    (ffmpeg, loops       (mediamtx)            (GStreamer + Hailo-8)               │
-     sample_video.mp4)                                                             │ subscribe
-                                                                                   ▼
-    dashboard ──HTTP──▶ api ──SQL──▶ postgres ◀──SQL── db_subscriber ◀─────────────┘
-    (Streamlit :8501)   (FastAPI :8000)   (:5432)      (MQTT → database)
-```
 
-The MQTT broker is **not** part of this compose file. Both `ai_pipeline` (publisher) and `db_subscriber` (subscriber) connect to the same external broker defined in `.env`.
+Optional **camera simulation mode (`--profile sim`)** runs `camera_sim` (`mwader/static-ffmpeg:6.1.1`) streaming `videos/sample_video.mp4` in a loop into `rtsp_server` (`bluenviron/mediamtx:1.9.3`) at `rtsp://rtsp_server:8554/mystream`.
+
+> **Port `8554` conflict:** Both `rtsp_server` (`sim` profile) and `ai_pipeline` with `--enable-rtsp` (`hailo` profile, `network_mode: host`) bind host port `8554`. Do not run both profiles simultaneously on the same host without changing one of the RTSP ports.
 
 ## Services
-
-| Service | Container | Image / Build | Port | Purpose |
-|---|---|---|---|---|
-| `postgres` | `hailo_db` | `postgres:15` | 5432 | Detection database, schema created from `rpi_src/db/init_hailo.sql` |
-| `rtsp_server` | `rtsp_server` | `bluenviron/mediamtx:1.9.3` | 8554 | RTSP server the simulated camera publishes to |
-| `camera_sim` | `camera_simulator` | `jrottenberg/ffmpeg:6.1-alpine` | – | Streams `videos/sample_video.mp4` in a loop as `rtsp://rtsp_server:8554/mystream` |
-| `ai_pipeline` | `detection_pipeline` | `rpi_src/docker/Dockerfile.pipeline` | – | GStreamer + Hailo detection and tracking, publishes detections to MQTT |
-| `db_subscriber` | `hailo_db_subscriber` | `rpi_src/docker/Dockerfile.api` | – | Subscribes to the MQTT topic and stores detections in PostgreSQL |
-| `api` | `hailo_api` | `rpi_src/docker/Dockerfile.api` | 8000 | FastAPI backend (REST API) |
-| `dashboard` | `hailo_dashboard` | `rpi_src/docker/Dockerfile.api` | 8501 | Streamlit analytics dashboard |
+| Service | Container | Image / Build | Profile | Port (host:container) | Purpose |
+|---|---|---|---|---|---|
+| `postgres` | `hailo_db` | `postgres:15` | *(default)* | `${POSTGRES_PORT:-5433}:5432` | Detection database initialized from `rpi_src/db/*.sql*` |
+| `db_subscriber` | `hailo_db_subscriber` | `rpi_src/docker/Dockerfile.api` | *(default)* | – | Subscribes to MQTT topic and inserts detections into PostgreSQL (`common.DatabaseManagerPostgre`) |
+| `api` | `hailo_api` | `rpi_src/docker/Dockerfile.api` | *(default)* | `8000:8000` | FastAPI backend (`uvicorn`) |
+| `dashboard` | `hailo_dashboard` | `rpi_src/docker/Dockerfile.api` | *(default)* | `8501:8501` | Streamlit analytics dashboard (`API_BASE_URL=http://api:8000`) |
+| `mqtt` | `hailo_mqtt` | `eclipse-mosquitto:2.0` | `bundled-mqtt` | `${MQTT_PORT:-1883}:1883` | Local authenticated MQTT broker (`allow_anonymous false`, plain TCP) |
+| `rtsp_server` | `rtsp_server` | `bluenviron/mediamtx:1.9.3` | `sim` | `8554:8554` | RTSP server for simulated camera input |
+| `camera_sim` | `camera_simulator` | `mwader/static-ffmpeg:6.1.1` | `sim` | – | Loops `videos/sample_video.mp4` (`-c copy`) to `rtsp://rtsp_server:8554/mystream` |
+| `ai_pipeline` | `detection_pipeline` | `rpi_src/docker/Dockerfile.pipeline` | `hailo` | `host` (`8554` RTSP) | GStreamer + Hailo-8 detection/tracking pipeline, MQTT publisher, RTSP output server |
 
 ## Requirements
+### Common (all hosts)
 - Docker Engine with the Compose plugin (`docker compose`, v2).
-- For `ai_pipeline`: a Raspberry Pi 5 (arm64) with a Hailo-8 / AI HAT+ and the HailoRT driver installed on the host, so that the device `/dev/hailo0` exists (see `rpi_src/autosetup_hailo_rpi5.sh`).
-- A reachable MQTT broker (TLS) and its credentials.
+- Git LFS installed (`git lfs pull`) so `videos/sample_video.mp4` and `rpi_src/docker/tappas_5.2.0_arm64.tar.gz` are downloaded instead of pointer files.
 
-Without Hailo hardware you can still start the rest of the stack on any PC — see [Running without Hailo](#running-without-hailo).
+### Additional requirements for `ai_pipeline` (Raspberry Pi 5 + Hailo-8)
+- **Hardware & host driver:** Raspberry Pi 5 (`arm64`) with a Hailo-8 AI HAT+ (26 TOPS) exposing `/dev/hailo0`, running **HailoRT 4.23.0** and matching firmware **`hailo8_fw.4.23.0.bin`**.
+- **Disable conflicting native services:** Make sure native `systemd` units (`database_mqtt.service`, `detection_pipeline.service`, `api.service`) are stopped and disabled before starting the Docker stack.
+- **Keep versions aligned:** Do not run `sudo apt upgrade` blindly on a working host — kernel driver, HailoRT (`4.23.0`), and TAPPAS (`5.2.0`) versions must match.
+- **Build artifacts required before `docker compose build ai_pipeline`:**
+
+| File | Storage | Description |
+|---|---|---|
+| `rpi_src/docker/tappas_5.2.0_arm64.tar.gz` | Git LFS (`git lfs pull`) | Packaged TAPPAS `5.2.0` runtime libraries, symlinks (including `libgsthailotools.so`, `.so.5`, `.so.5.2.0`, `libgsthailometa.so.3`→`.5.2.0`), `post_processes/`, and `hailo.cpython-311-aarch64-linux-gnu.so` matching the host to avoid `3.31.0` ABI/NMS crashes |
+| `rpi_src/docker/hailort_4.23.0_arm64.deb` | Local (not in Git) | HailoRT 4.23.0 userspace package unpacked into the container (matching host firmware `4.23.0`; `postinst` is skipped because Docker has no `systemd`) |
+| `models/yolov8m.hef` | Local (not in Git) | INT8-quantized `YOLOv8m` model (~30 MB) compiled for **Hailo-8** (copied into `/app/hailo-rpi5-examples/resources/models/hailo8/yolov8m.hef` at build time for offline portability) |
+
+> **Creating `tappas_5.2.0_arm64.tar.gz` on a working RPi host:** Keep all versioned symlink targets (especially `libgsthailotools.so.5` and `libgsthailotools.so.5.2.0`) to prevent dangling links inside the image:
+> ```bash
+> sudo tar -czf rpi_src/docker/tappas_5.2.0_arm64.tar.gz -C / \
+>   usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgsthailotools.so \
+>   usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgsthailotools.so.5 \
+>   usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgsthailotools.so.5.2.0 \
+>   usr/lib/aarch64-linux-gnu/hailo/tappas/post_processes \
+>   usr/lib/aarch64-linux-gnu/libgsthailometa.so \
+>   usr/lib/aarch64-linux-gnu/libgsthailometa.so.3 \
+>   usr/lib/aarch64-linux-gnu/libgsthailometa.so.5 \
+>   usr/lib/aarch64-linux-gnu/libgsthailometa.so.5.2.0 \
+>   usr/lib/aarch64-linux-gnu/libhailo_cv_singleton.so \
+>   usr/lib/aarch64-linux-gnu/libhailo_cv_singleton.so.5 \
+>   usr/lib/aarch64-linux-gnu/libhailo_cv_singleton.so.5.2.0 \
+>   usr/lib/aarch64-linux-gnu/libhailo_gst_image.so \
+>   usr/lib/aarch64-linux-gnu/libhailo_gst_image.so.5 \
+>   usr/lib/aarch64-linux-gnu/libhailo_gst_image.so.5.2.0 \
+>   usr/lib/aarch64-linux-gnu/libhailo_opencv_utils.so \
+>   usr/lib/aarch64-linux-gnu/libhailo_opencv_utils.so.5 \
+>   usr/lib/aarch64-linux-gnu/libhailo_opencv_utils.so.5.2.0 \
+>   usr/lib/aarch64-linux-gnu/libhailo_tracker.so \
+>   usr/lib/aarch64-linux-gnu/libhailo_tracker.so.5 \
+>   usr/lib/aarch64-linux-gnu/libhailo_tracker.so.5.2.0 \
+>   usr/lib/python3/dist-packages/hailo.cpython-311-aarch64-linux-gnu.so
+> sudo chown "$(id -u):$(id -g)" rpi_src/docker/tappas_5.2.0_arm64.tar.gz
+> ```
+>
+> **`entrypoint.sh` fallback:** The container entrypoint (`/app/entrypoint.sh`) skips downloading whenever `/app/hailo-rpi5-examples/resources/models/hailo8/yolov8m.hef` is already baked into the image. If you build without the model or override `HAILO_MODEL_PATH`, set `MODEL_URL` (and optionally `MODEL_SHA256`) in `.env`.
 
 ## Setup
-
 ### 1. Configure `.env`
-
 ```bash
 cp .env.example .env
 ```
 
-Fill in at least the following variables in `.env` (the file is ignored by git, never commit it):
+Fill in at least the following variables in `.env` (never commit `.env`):
 
 | Variable | Used by |
 |---|---|
-| `DB_USER`, `DB_PASSWORD`, `DB_NAME` | `postgres` (creates the user and database), `api`, `db_subscriber` |
-| `POSTGRES_PORT` *(optional, default 5432)* | Host port of PostgreSQL |
-| `MQTT_BROKER_HOST`, `MQTT_BROKER_PORT`, `MQTT_TOPIC`, `MQTT_USERNAME`, `MQTT_PASSWORD` | `ai_pipeline`, `db_subscriber`, `api` |
+| `DB_USER`, `DB_PASSWORD`, `DB_NAME` | `postgres` (default DB name `hailo_db`), `db_subscriber`, `api`, `dashboard` |
+| `POSTGRES_PORT` *(optional, default `5433`)* | Host port mapped to PostgreSQL container port `5432` |
+| `MQTT_PORT` *(optional, default `1883`)* | Host port mapped by the `bundled-mqtt` broker |
+| `MQTT_USERNAME`, `MQTT_PASSWORD` | `mqtt` (generates `/mosquitto/config/passwd`), `ai_pipeline`, `db_subscriber` |
+| `MQTT_BROKER_HOST`, `MQTT_BROKER_PORT`, `MQTT_TOPIC` | Python services (`ai_pipeline`, `db_subscriber`, `api`) via `common/config.py` |
+| `HAILO_MODEL_PATH`, `MODEL_URL`, `MODEL_SHA256` *(optional)* | `entrypoint.sh` fallback download when the `.hef` model is missing |
+| `COMPOSE_PROFILES` *(optional)* | e.g. `hailo,bundled-mqtt` so plain `docker compose up -d` starts those profiles automatically |
 
-`DB_HOST` is overridden to `postgres` inside Docker, so whatever you have in `.env` for local runs does not matter here. `CAMERA_RTSP_URL` is not needed while the simulated camera is used.
+**Networking note (`DB_HOST` and MQTT host):**
+- `DB_HOST` is overridden to `postgres` inside `db_subscriber`, `api`, and `dashboard`. If `.env` sets `DB_PORT=5433` for host connections, ensure containers talk to port `5432` on the `postgres` service.
+- `ai_pipeline` runs with `network_mode: host`, so Docker service DNS name `mqtt` does **not** resolve inside `ai_pipeline` — when using `--profile bundled-mqtt`, point `ai_pipeline` at `127.0.0.1` (or the host/Tailscale IP) while bridge-network services like `db_subscriber` use `mqtt` (or use the same external broker for both).
 
-> The database user and password are applied only when the `postgres_data` volume is created for the first time. If you change them later, recreate the volume with `docker compose -f rpi_src/docker/docker-compose.yml --env-file .env down -v`.
+> Database credentials are applied only when the `postgres_data` volume is created for the first time. After changing them, recreate the volume with `docker compose -f rpi_src/docker/docker-compose.yml --env-file .env down -v`.
 
-### 2. Add a test video
-The default test video is already included in the repository at `videos/sample_video.mp4` (tracked via Git LFS) and is automatically mounted into the `camera_sim` container.
-
-The video must be **H.264**, because the camera simulator copies the stream without re-encoding (`-c copy`). For other codecs replace `copy` with `libx264` in the `camera_sim` command.
-
-### 3. Build and start (on Raspberry Pi 5 with Hailo-8)
-
+### 2. Build and start
+**Full stack on Raspberry Pi 5 with Hailo-8 (using bundled MQTT):**
 ```bash
-docker compose -f rpi_src/docker/docker-compose.yml --env-file .env up --build
+docker compose -f rpi_src/docker/docker-compose.yml --env-file .env \
+  --profile hailo --profile bundled-mqtt up -d --build
+```
+*(Omit `--profile bundled-mqtt` if you connect to an external MQTT/TLS broker.)*
+
+**Without Hailo hardware (any PC — backend + simulated camera + bundled MQTT):**
+```bash
+docker compose -f rpi_src/docker/docker-compose.yml --env-file .env \
+  --profile sim --profile bundled-mqtt up -d --build
 ```
 
-Add `-d` to run in the background.
-
-## Running without Hailo
-
-The `ai_pipeline` service requires the `/dev/hailo0` device and will not start on a regular PC without Hailo hardware. To run the simulation stack on any PC, start the remaining services explicitly:
-
+**Backend only (`postgres`, `db_subscriber`, `api`, `dashboard`):**
 ```bash
-docker compose -f rpi_src/docker/docker-compose.yml --env-file .env up --build \
-  postgres rtsp_server camera_sim db_subscriber api dashboard
+docker compose -f rpi_src/docker/docker-compose.yml --env-file .env up -d --build
 ```
-
-Nothing then publishes detections to MQTT by itself. You can publish detections from the reference GPU script (`pc_src/yoloTrafficDetectionSystem_PC_GPU.py`) pointing at the same MQTT broker and topic.
 
 ## Access Endpoints
-
 | Service | Address |
 |---|---|
 | Streamlit dashboard | `http://localhost:8501` |
 | FastAPI Swagger UI | `http://localhost:8000/docs` |
-| Simulated camera (RTSP) | `rtsp://localhost:8554/mystream` |
-| PostgreSQL | `localhost:5432` (or `POSTGRES_PORT`) |
+| PostgreSQL (from host) | `localhost:5433` (or `POSTGRES_PORT`) |
+| MQTT broker (`bundled-mqtt`) | `localhost:1883` (or `MQTT_PORT`) |
+| Hailo pipeline RTSP output (`hailo`) | `rtsp://<RPI_IP>:8554/hailo_stream` (e.g. Tailscale IP) |
+| Simulated camera RTSP (`sim`) | `rtsp://localhost:8554/mystream` |
 
-### Check the simulated camera stream
-
-```bash
-ffplay rtsp://localhost:8554/mystream
-# or
-vlc rtsp://localhost:8554/mystream
-# or
-gst-launch-1.0 rtspsrc location="rtsp://localhost:8554/mystream" latency=0 \
-  ! rtph264depay ! h264parse ! avdec_h264 ! videoconvert ! autovideosink
-```
-
-### Watch MQTT traffic
-
-Watch the logs of the publisher and the subscriber:
+## Verification & Automated Tests
+he repository includes `rpi_src/docker/test_stack.sh` to check systemd conflicts, container status/health, PostgreSQL connectivity and tables, MQTT availability, `db_subscriber` logs, FastAPI endpoints, Dashboard-to-API connectivity, and optionally RTSP playback via `ffprobe`:
 
 ```bash
-docker compose -f rpi_src/docker/docker-compose.yml --env-file .env logs -f ai_pipeline db_subscriber
+# Backend only (postgres, api, dashboard)
+./rpi_src/docker/test_stack.sh --backend
+# Everything except ai_pipeline (e.g. on PC without Hailo or systemd)
+./rpi_src/docker/test_stack.sh --no-pipeline --no-systemd
+# Full stack including active RTSP probe (avoid while another client watches the stream)
+./rpi_src/docker/test_stack.sh --with-rtsp
 ```
 
-Or subscribe from the host (requires `mosquitto-clients`):
-
+### View live RTSP output remotely (e.g. via Tailscale)
+Force TCP transport and give `ffplay` enough probe time when joining mid-stream:
 ```bash
-mosquitto_sub -h <broker_host> -p <broker_port> -u <username> -P <password> \
-  --capath /etc/ssl/certs -t '<MQTT_TOPIC>' -v
+ffplay -rtsp_transport tcp -analyzeduration 15000000 -probesize 15000000 \
+  rtsp://<RPI_IP>:8554/hailo_stream
+```
+*(For the `sim` profile camera input, use `rtsp://localhost:8554/mystream`.)*
+
+### Verify image contents (TAPPAS 5.2.0, model & Python binding)
+```bash
+docker compose -f rpi_src/docker/docker-compose.yml --env-file .env --profile hailo \
+  run --rm --no-deps ai_pipeline sh -c '
+    set -e
+    ls -lh /app/hailo-rpi5-examples/resources/models/hailo8/yolov8m.hef
+    gst-inspect-1.0 hailofilter | grep -i version
+    python3.11 -c "from hailo import get_roi_from_buffer, HAILO_DETECTION, HAILO_UNIQUE_ID; print(\"HAILO PYTHON OK\")"
+  '
 ```
 
-### Query the database
+### Manual service checks
+**Check container status and healthchecks:**
+```bash
+docker compose -f rpi_src/docker/docker-compose.yml --env-file .env ps
+```
 
+**Verify FastAPI & PostgreSQL aggregation:**
+```bash
+curl -s http://localhost:8000/database/status
+curl -s "http://localhost:8000/api/timeline?interval=1ME"
+```
+
+**Verify bundled MQTT authentication & delivery:**
+```bash
+# Terminal 1 (subscribe)
+docker exec -it hailo_mqtt sh -c \
+  'mosquitto_sub -h localhost -p 1883 -u "$MQTT_USERNAME" -P "$MQTT_PASSWORD" -t "#" -v'
+
+# Terminal 2 (publish test message)
+docker exec hailo_mqtt sh -c \
+  'mosquitto_pub -h localhost -p 1883 -u "$MQTT_USERNAME" -P "$MQTT_PASSWORD" -t "test/check" -m "hello"'
+```
+
+**Query the database:**
 ```bash
 docker exec -it hailo_db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c \
   "SELECT class_name, COUNT(DISTINCT track_id) AS unique_tracks, COUNT(*) AS detections
    FROM detections GROUP BY class_name ORDER BY unique_tracks DESC;"'
 ```
 
-## Using a real IP camera instead of the simulator
+## Using a real IP camera instead of `sample_video.mp4`
 
-1. Set `CAMERA_RTSP_URL` in `.env`, e.g. `rtsp://user:password@192.0.2.20/Stream`.
-2. In `rpi_src/docker/docker-compose.yml`, remove the `--rtsp-link ...` argument from the `ai_pipeline` command. Without it the pipeline uses `CAMERA_RTSP_URL`.
-3. Remove `camera_sim` and `rtsp_server` and the `depends_on: camera_sim` entry of `ai_pipeline` (or just do not start them).
+1. Set `CAMERA_RTSP_URL` in `.env` (e.g. `rtsp://user:password@192.0.2.20/Stream`).
+2. In `rpi_src/docker/docker-compose.yml`, remove `--video-file /app/videos/sample_video.mp4` from the `ai_pipeline` command (optionally keep `--enable-rtsp` to re-stream annotated output).
+3. Do not start the `sim` profile if you do not need the simulated camera.
 
 ## Useful commands
 
-All with `-f docker/docker-compose.yml --env-file .env` after `docker compose`:
-
 ```bash
-docker compose -f rpi_src/docker/docker-compose.yml --env-file .env logs -f  # logs of all services
-docker compose -f rpi_src/docker/docker-compose.yml --env-file .env logs -f api
+# Logs of all services / single service
+docker compose -f rpi_src/docker/docker-compose.yml --env-file .env logs -f
+docker compose -f rpi_src/docker/docker-compose.yml --env-file .env --profile hailo logs -f ai_pipeline
+# Rebuild and recreate only ai_pipeline
+docker compose -f rpi_src/docker/docker-compose.yml --env-file .env --profile hailo up -d --build --no-deps ai_pipeline
+# Restart a single service
 docker compose -f rpi_src/docker/docker-compose.yml --env-file .env restart api
-docker compose -f rpi_src/docker/docker-compose.yml --env-file logs -f ai_pipeline        # logs of one service
-docker compose -f rpi_src/docker/docker-compose.yml --env-file restart ai_pipeline        # restart one service
-docker compose -f rpi_src/docker/docker-compose.yml --env-file up --build ai_pipeline     # rebuild and start one service
-docker compose -f rpi_src/docker/docker-compose.yml --env-file .env down # stop everything (keeps the database)
-docker compose -f rpi_src/docker/docker-compose.yml --env-file .env down -v # stop and delete the database volume
+# Stop stack (keeps postgres_data volume) / stop and delete DB volume
+docker compose -f rpi_src/docker/docker-compose.yml --env-file .env --profile hailo --profile bundled-mqtt down
+docker compose -f rpi_src/docker/docker-compose.yml --env-file .env --profile hailo --profile bundled-mqtt down -v
 ```
 
 ## Troubleshooting
 
 | Problem | Cause / fix |
-|---------|-------------|
-| `DB_USER is missing in .env` | The variable is not set, or `--env-file .env` was left out of the command. |
-| `camera_sim` keeps restarting | The RTSP server was not ready yet (it retries automatically), or `videos/sample_video.mp4` is missing or is not a real video file (check `git lfs pull`). |
-| `ai_pipeline`: `no such file or directory: /dev/hailo0` | The host has no Hailo device or driver. See [Running without Hailo](#running-without-hailo). |
-| Port 5432 is already in use | Set another `POSTGRES_PORT` in `.env` (e.g. `POSTGRES_PORT=5434`). |
-| Changed `DB_PASSWORD`, but login fails | The password is stored in the existing volume. Run `docker compose ... down -v` and start again. |
-| Empty dashboard | Check that `db_subscriber` logs incoming MQTT messages and that `ai_pipeline` (or another publisher) uses the same `MQTT_TOPIC`. |
+|---|---|
+| `DB_USER is missing in .env` | Variable is missing in `.env`, or `--env-file .env` was omitted. |
+| `tar: ... not in gzip format` / `Output tensor ... is not an NMS type` | `tappas_5.2.0_arm64.tar.gz` is still a Git LFS pointer (run `git lfs pull`), or there is a host/container TAPPAS mismatch (`3.31.0` vs `5.2.0`). Ensure all versioned libraries and symlinks are packaged and rebuild `ai_pipeline`. |
+| `No such element or plugin 'hailofilter'` | Dangling `libgsthailotools.so` symlink inside the container. Ensure `tappas_5.2.0_arm64.tar.gz` contains `libgsthailotools.so`, `.so.5`, and `.so.5.2.0`. |
+| `HAILO_UNSUPPORTED_FW_VERSION` | Host firmware/driver version does not match `hailort_4.23.0_arm64.deb`. Verify host `hailortcli --version` and firmware. |
+| `Connection refused` on port `8554` | `detection_pipeline` finished `sample_video.mp4` (`EOS`, ~4:16) and exited because there is no `restart` policy yet, or stopped on error. Check `docker ps -a` and `docker logs detection_pipeline`. |
+| `Could not find codec parameters ... unspecified size` / `End of file` | Second or mid-stream RTSP client joined without SPS/PPS or keyframe. Use `-rtsp_transport tcp -analyzeduration 15000000 -probesize 15000000`, recreate `ai_pipeline`, or add `key-int-max=30`, `config-interval=1`, and `set_shared(True)` in the pipeline RTSP server. |
+| `Connection error: timed out` in `detection_pipeline` | MQTT broker not running (`--profile bundled-mqtt` not enabled) or `ai_pipeline` (`network_mode: host`) points to Docker DNS name `mqtt` instead of `127.0.0.1`. |
+| `COPY models/yolov8m.hef ... not found` | Place `yolov8m.hef` in `models/` at the repository root and check `.dockerignore`. |
+| Native `systemd` conflict | Stop/disable `database_mqtt.service`, `detection_pipeline.service`, and `api.service` on the RPi host. |
+| Changed `DB_PASSWORD`, login fails | Old credentials remain in `postgres_data`. Recreate volume with `down -v`. |
+| `.Xauthority` error on headless host | Create `~/.Xauthority` (`touch ~/.Xauthority`) or comment out the `.Xauthority` volume in `ai_pipeline`. |
 
 ## Folder layout
-```
+
+```text
 Bachelor_Thesis/
-├── .env                         # local environment variables (not in git)
+├── .env                                    # local environment variables (not in git)
+├── models/
+│   └── yolov8m.hef                         # INT8 Hailo-8 model (local, not in git)
 ├── videos/
-│   └── sample_video.mp4         # default test video (tracked via Git LFS)
+│   └── sample_video.mp4                    # default test video (tracked via Git LFS)
 └── rpi_src/
     └── docker/
-        ├── docker-compose.yml   # full stack definition
-        ├── Dockerfile.pipeline  # Hailo + GStreamer pipeline image (Python 3.11)
-        ├── Dockerfile.api       # image shared by api, dashboard and db_subscriber
-        ├── api_requirements.txt # Python dependencies for API, dashboard & DB subscriber
-        └── README.md            # this guide
+        ├── docker-compose.yml              # full stack definition (profiles: hailo, sim, bundled-mqtt)
+        ├── Dockerfile.pipeline             # HailoRT 4.23.0 + TAPPAS 5.2.0 + GStreamer (Python 3.11)
+        ├── Dockerfile.api                  # shared image for api, dashboard, and db_subscriber
+        ├── api_requirements.txt            # Python dependencies for API, dashboard & DB subscriber
+        ├── entrypoint.sh                   # activates venv, optional MODEL_URL/SHA256 fallback
+        ├── test_stack.sh                   # automated integration checks across stack modes
+        ├── hailort_4.23.0_arm64.deb        # HailoRT 4.23.0 deb (local build artifact, not in git)
+        ├── tappas_5.2.0_arm64.tar.gz       # packaged TAPPAS 5.2.0 + hailo python lib
+        └── README.md                       # this guide
 ```

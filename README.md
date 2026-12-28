@@ -73,10 +73,35 @@ docker compose -f pc_src/docker-compose.yml --env-file .env --profile gpu up --b
 docker compose -f pc_src/docker-compose.yml --env-file .env --profile cpu up --build
 ```
 
-4. **Run full-stack Edge simulation (RTSP camera simulator + PostgreSQL + FastAPI + Streamlit):**
+4. **Run the Docker stack without Hailo hardware (simulated camera + bundled MQTT + DB + API + dashboard):**
 ```bash
-docker compose -f rpi_src/docker/docker-compose.yml --env-file .env up --build
+docker compose -f rpi_src/docker/docker-compose.yml --env-file .env \
+  --profile sim --profile bundled-mqtt up -d --build
 ```
+Verify services (skipping `ai_pipeline` and RPi `systemd` checks):
+```bash
+./rpi_src/docker/test_stack.sh --no-pipeline --no-systemd
+```
+
+5. **Run the full Edge AI stack on Raspberry Pi 5 + Hailo-8 (26 TOPS):**
+Ensure the host has HailoRT/firmware `4.23.0` (native conflicting `systemd` services disabled), make sure Git LFS fetched `rpi_src/docker/tappas_5.2.0_arm64.tar.gz` (`git lfs pull`), and place the remaining local build artifacts (not tracked in Git) in place before building:
+- `rpi_src/docker/hailort_4.23.0_arm64.deb`
+- `models/yolov8m.hef` (INT8 model for Hailo-8)
+
+Then build, start, and verify:
+```bash
+docker compose -f rpi_src/docker/docker-compose.yml --env-file .env \
+  --profile hailo --profile bundled-mqtt up -d --build
+
+./rpi_src/docker/test_stack.sh --with-rtsp
+```
+
+Open the live annotated RTSP stream (e.g. via Tailscale):
+```bash
+ffplay -rtsp_transport tcp -analyzeduration 15000000 -probesize 15000000 \
+  rtsp://<RPI_IP>:8554/hailo_stream
+```
+> **Note:** Dashboard is available at `http://localhost:8501`, FastAPI Swagger UI at `http://localhost:8000/docs`, and PostgreSQL on host port `5433` (configurable via `POSTGRES_PORT`). Full deployment, networking, and troubleshooting notes live in [`rpi_src/docker/README.md`](rpi_src/docker/README.md).
 
 ### Tech Stack
 - **Edge Hardware:** Raspberry Pi 5 + Hailo-8 AI Accelerator (26 TOPS)
