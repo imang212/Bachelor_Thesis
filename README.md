@@ -84,9 +84,9 @@ Verify services (skipping `ai_pipeline` and RPi `systemd` checks):
 ```
 
 5. **Run the full Edge AI stack on Raspberry Pi 5 + Hailo-8 (26 TOPS):**
-Ensure the host has HailoRT/firmware `4.23.0` (native conflicting `systemd` services disabled), make sure Git LFS fetched `rpi_src/docker/tappas_5.2.0_arm64.tar.gz` (`git lfs pull`), and place the remaining local build artifacts (not tracked in Git) in place before building:
-- `rpi_src/docker/hailort_4.23.0_arm64.deb`
-- `models/yolov8m.hef` (INT8 model for Hailo-8)
+Ensure the host has HailoRT/firmware `4.23.0` (native conflicting `systemd` services disabled; host setup in `rpi_src/autosetup_hailo_rpi5.sh`), make sure Git LFS fetched `rpi_src/docker/tappas_5.2.0_arm64.tar.gz` (`git lfs pull`), and place the remaining local build artifacts (not tracked in Git) in place before building:
+- `rpi_src/docker/hailort_4.23.0_arm64.deb` *(requires free registration in the Hailo Developer Zone on `hailo.ai` alongside the matching `4.23.0` host PCIe driver)*
+- `models/yolov8m.hef` *(INT8 model compiled for Hailo-8, obtained from Hailo Model Zoo or `hailo-rpi5-examples`)*
 
 Then build, start, and verify:
 ```bash

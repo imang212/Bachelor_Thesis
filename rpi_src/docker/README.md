@@ -84,6 +84,10 @@ Optional **camera simulation mode (`--profile sim`)** runs `camera_sim` (`mwader
 >
 > **`entrypoint.sh` fallback:** The container entrypoint (`/app/entrypoint.sh`) skips downloading whenever `/app/hailo-rpi5-examples/resources/models/hailo8/yolov8m.hef` is already baked into the image. If you build without the model or override `HAILO_MODEL_PATH`, set `MODEL_URL` (and optionally `MODEL_SHA256`) in `.env`.
 
+### Where to obtain host drivers, HailoRT, and `yolov8m.hef`
+- **Host PCIe driver (`hailort-pcie-driver`) & `hailort_4.23.0_arm64.deb`:** Download the matching `4.23.0` (`arm64`) packages from the **Hailo Developer Zone** (`hailo.ai`, *Software Downloads*). A **free Hailo account registration/login** is required to access those downloads. See also `rpi_src/autosetup_hailo_rpi5.sh` for host setup details, and verify on the host that `hailortcli --version` reports `4.23.0` and the firmware matches (`hailo8_fw.4.23.0.bin`).
+- **Model `models/yolov8m.hef` (not `hailov8m.hef`):** Download the `YOLOv8m` HEF compiled specifically for **Hailo-8** (26 TOPS, not Hailo-8L) via the **Hailo Model Zoo** (`hailo-ai/hailo_model_zoo`) or using the resource download script in `hailo-ai/hailo-rpi5-examples` (`25.7.0`), then place it at `models/yolov8m.hef`.
+
 ## Setup
 ### 1. Configure `.env`
 ```bash
