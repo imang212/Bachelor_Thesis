@@ -116,6 +116,8 @@ services:
     env_file: ../../.env
     environment:
       DB_HOST: postgres
+      MQTT_BROKER_HOST: mqtt
+      MQTT_CLIENT_ID: hailo_db_subscriber
     command: python3.11 -m common.DatabaseManagerPostgre
 
   api:

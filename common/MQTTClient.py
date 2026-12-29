@@ -1,3 +1,5 @@
+import os
+
 import paho.mqtt.client as mqtt
 import json
 import ssl
@@ -24,8 +26,10 @@ class MQTTPublisher:
         self.client = mqtt.Client(client_id=self.client_id)
         self.client.username_pw_set(self.username, self.password)
         # Setup SSL/TLS
-        self.client.tls_set(cert_reqs=ssl.CERT_REQUIRED, tls_version=ssl.PROTOCOL_TLSv1_2)
-        self.client.tls_insecure_set(False)
+        use_tls = os.getenv("MQTT_USE_TLS", "false").lower() in ("1", "true", "yes")
+        if use_tls:
+            self.client.tls_set(cert_reqs=ssl.CERT_REQUIRED, tls_version=ssl.PROTOCOL_TLSv1_2)
+            self.client.tls_insecure_set(False)
         # Setup callbacks
         self.client.on_connect = self.on_connect
         self.client.on_message = self.on_message
