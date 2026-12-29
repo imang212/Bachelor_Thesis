@@ -7,6 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONPATH="/app:/usr/lib/python3/dist-packages"
 ENV GST_PLUGIN_PATH=""
 ENV GST_PLUGIN_SYSTEM_PATH="/usr/lib/aarch64-linux-gnu/gstreamer-1.0"
+ENV HAILO_MODEL_PATH="/app/hailo-rpi5-examples/resources/models/hailo8/yolov8m.hef"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
@@ -107,11 +108,13 @@ RUN /app/venv/bin/python3.11 -m pip install --no-cache-dir --upgrade pip setupto
         "psycopg2-binary>=2.9.9" \
         "requests>=2.31.0"
 
-RUN git clone --branch 25.7.0 --depth 1 https://github.com/hailo-ai/hailo-rpi5-examples.git /app/hailo-rpi5-examples && \
-    mkdir -p /home/imang && \
-    ln -s /app/hailo-rpi5-examples /home/imang/hailo-rpi5-examples
+RUN git clone --branch 25.7.0 --depth 1 https://github.com/hailo-ai/hailo-rpi5-examples.git /app/hailo-rpi5-examples
 
-COPY models/yolov8m.hef /app/hailo-rpi5-examples/resources/models/hailo8/yolov8m.hef
+ARG HAILO_MODEL_URL="https://hailo-model-zoo.s3.eu-west-2.amazonaws.com/ModelZoo/Compiled/v2.14.0/hailo8/yolov8m.hef"
+ARG HAILO_MODEL_SHA256="8cf0a6169b4bcecd345c1361db62bfe00d1eeb9c62d287473129e92db38b3986"
+RUN mkdir -p /app/hailo-rpi5-examples/resources/models/hailo8 \
+    && curl -fL --retry 3 --output /app/hailo-rpi5-examples/resources/models/hailo8/yolov8m.hef "$HAILO_MODEL_URL" \
+    && echo "${HAILO_MODEL_SHA256}  /app/hailo-rpi5-examples/resources/models/hailo8/yolov8m.hef" | sha256sum -c -
     
 COPY common/ /app/common/
 COPY rpi_src/db/ /app/rpi_src/db/

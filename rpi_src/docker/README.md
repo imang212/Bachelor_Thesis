@@ -53,7 +53,7 @@ Optional **camera simulation mode (`--profile sim`)** runs `camera_sim` (`mwader
 |---|---|---|
 | `rpi_src/docker/tappas_5.2.0_arm64.tar.gz` | Git LFS (`git lfs pull`) | Packaged TAPPAS `5.2.0` runtime libraries, symlinks (including `libgsthailotools.so`, `.so.5`, `.so.5.2.0`, `libgsthailometa.so.3`→`.5.2.0`), `post_processes/`, and `hailo.cpython-311-aarch64-linux-gnu.so` matching the host to avoid `3.31.0` ABI/NMS crashes |
 | `rpi_src/docker/hailort_4.23.0_arm64.deb` | Local (not in Git) | HailoRT 4.23.0 userspace package unpacked into the container (matching host firmware `4.23.0`; `postinst` is skipped because Docker has no `systemd`) |
-| `models/yolov8m.hef` | Local (not in Git) | INT8-quantized `YOLOv8m` model (~30 MB) compiled for **Hailo-8** (copied into `/app/hailo-rpi5-examples/resources/models/hailo8/yolov8m.hef` at build time for offline portability) |
+| `models/yolov8m.hef` *(inside image)* | Auto-downloaded at build | INT8-quantized `YOLOv8m` model (~30 MB) compiled for **Hailo-8**, fetched from Hailo Model Zoo `v2.14.0` and verified via SHA-256 in `Dockerfile.pipeline` |
 
 > **Creating `tappas_5.2.0_arm64.tar.gz` on a working RPi host:** Keep all versioned symlink targets (especially `libgsthailotools.so.5` and `libgsthailotools.so.5.2.0`) to prevent dangling links inside the image:
 > ```bash
@@ -87,6 +87,104 @@ Optional **camera simulation mode (`--profile sim`)** runs `camera_sim` (`mwader
 ### Where to obtain host drivers, HailoRT, and `yolov8m.hef`
 - **Host PCIe driver (`hailort-pcie-driver`) & `hailort_4.23.0_arm64.deb`:** Download the matching `4.23.0` (`arm64`) packages from the **Hailo Developer Zone** (`hailo.ai`, *Software Downloads*). A **free Hailo account registration/login** is required to access those downloads. See also `rpi_src/autosetup_hailo_rpi5.sh` for host setup details, and verify on the host that `hailortcli --version` reports `4.23.0` and the firmware matches (`hailo8_fw.4.23.0.bin`).
 - **Model `models/yolov8m.hef` (not `hailov8m.hef`):** Download the `YOLOv8m` HEF compiled specifically for **Hailo-8** (26 TOPS, not Hailo-8L) via the **Hailo Model Zoo** (`hailo-ai/hailo_model_zoo`) or using the resource download script in `hailo-ai/hailo-rpi5-examples` (`25.7.0`), then place it at `models/yolov8m.hef`.
+
+## Fresh Raspberry Pi 5 OS Setup (Host Prerequisites)
+Docker runs everything inside containers except the **PCIe kernel driver (`hailo_pci`)** and **Hailo-8 firmware**, which must be installed on the Raspberry Pi OS host so `/dev/hailo0` exists.
+
+Start with **Raspberry Pi OS (64-bit) — Bookworm (Debian 12)** (matches the `debian:bookworm-slim` / Python `3.11` base used by `Dockerfile.pipeline`). Newer major releases may ship incompatible kernel or Python versions. For headless Docker deployment, **Lite (64-bit)** is generally sufficient and saves several GB of SD card space; use **Desktop / Full (64-bit)** only if you need local HDMI/GUI output or a browser on the Pi.
+
+### 1. Install Git, Git LFS, and basic tools
+
+```bash
+sudo apt update
+sudo apt install -y git git-lfs ca-certificates curl pciutils
+git lfs install
+```
+
+### 2. Install Docker Engine and the Compose plugin (`docker compose` v2)
+
+Install Docker Engine with the Compose plugin using Docker's official convenience script (alternatively, follow Docker's official APT repository guide for Debian/Raspberry Pi OS if you prefer not piping `curl` into `sh`):
+
+```bash
+curl -fsSL [https://get.docker.com](https://get.docker.com) | sh
+sudo usermod -aG docker "$USER"
+```
+
+Log out and back in (or reconnect over SSH) so the `docker` group takes effect, then verify:
+
+```bash
+docker --version
+docker compose version
+```
+
+### 3. Enable PCIe on Raspberry Pi 5
+
+Enable the PCIe interface by adding the following line under `[all]` in `/boot/firmware/config.txt` (you can also enable PCIe via `sudo raspi-config`):
+
+```ini
+dtparam=pciex1
+# Optional: enables PCIe Gen 3 speed (default is Gen 2; use only if stable on your setup)
+# dtparam=pciex1_gen=3
+```
+
+Reboot and check that the Hailo-8 module is visible on the PCIe bus:
+
+```bash
+sudo reboot
+# after reboot:
+lspci | grep -i hailo
+```
+
+### 4. Install the Hailo PCIe driver and matching firmware (`4.23.0`)
+> **Host vs. container:** On a fresh Raspberry Pi OS host, only **`hailort-pcie-driver` (`4.23.0`)** is required (exposes `/dev/hailo0` with matching firmware). Installing **`hailort_4.23.0_arm64.deb`** on the host is **optional** (useful mainly for `hailortcli` diagnostics), though the `.deb` file itself must still be placed in `rpi_src/docker/` to build `ai_pipeline`.
+
+> **Do not blindly run `sudo apt install hailo-all`** if you need the pinned `4.23.0` + `TAPPAS 5.2.0` container setup — the APT metapackage may pull a different HailoRT/firmware series and trigger `HAILO_UNSUPPORTED_FW_VERSION`. Similarly, if you use `rpi_src/autosetup_hailo_rpi5.sh` instead of manual setup, stop and disable any conflicting native `systemd` services (`database_mqtt.service`, `detection_pipeline.service`, `api.service`) before starting Docker.
+
+1. Register/log in to the [Hailo Developer Zone](https://hailo.ai/) (*Software Downloads*) — a free account is required.
+2. Download the matching **`4.23.0`** packages for Linux `arm64`:
+   - **`hailort-pcie-driver`** (`4.23.0`, typically includes the DKMS kernel driver and matching `hailo8_fw.4.23.0.bin` firmware),
+   - **`hailort_4.23.0_arm64.deb`** (required in `rpi_src/docker/` for building `ai_pipeline`, and optionally installed on the host for `hailortcli`).
+3. Ensure build tools and kernel headers are available so DKMS can compile `hailo_pci` (package names can vary by kernel flavor; install the matching headers package if `linux-headers-$(uname -r)` is not found):
+
+```bash
+sudo apt install -y build-essential linux-headers-"$(uname -r)"
+```
+
+4. Copy the downloaded driver package to the RPi and install it (adjust the filename to match the exact `.deb` you downloaded; accept building/installing DKMS if prompted):
+
+```bash
+sudo apt install -y ./hailort-pcie-driver_4.23.0*.deb
+```
+
+*(Optional on the host — only needed for `hailortcli`; keep the `.deb` in `rpi_src/docker/` for the Docker build.)*
+```bash
+sudo apt install -y ./hailort_4.23.0_arm64.deb
+```
+
+5. Reboot and verify the driver, device node, and firmware:
+
+```bash
+sudo reboot
+# after reboot:
+ls -l /dev/hailo0
+lsmod | grep hailo
+dmesg | grep -i hailo | tail -n 20
+# Optional (if HailoRT is also installed on the host):
+hailortcli fw-control identify
+```
+
+You should see `/dev/hailo0`, the loaded `hailo_pci` module, and (when `hailortcli` is installed) firmware version `4.23.0`.
+
+### 5. Clone the repository and fetch LFS files
+
+```bash
+git clone [https://github.com/imang212/Bachelor_Thesis.git](https://github.com/imang212/Bachelor_Thesis.git)
+cd Bachelor_Thesis
+git lfs pull
+ls -lh videos/sample_video.mp4 rpi_src/docker/tappas_5.2.0_arm64.tar.gz
+```
+
+Confirm both LFS files show full media/archive sizes rather than ~130 B text pointers, then place `rpi_src/docker/hailort_4.23.0_arm64.deb` and `models/yolov8m.hef` in place and continue with [Setup](#setup).
 
 ## Setup
 ### 1. Configure `.env`
@@ -203,13 +301,11 @@ docker exec -it hailo_db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c \
 ```
 
 ## Using a real IP camera instead of `sample_video.mp4`
-
 1. Set `CAMERA_RTSP_URL` in `.env` (e.g. `rtsp://user:password@192.0.2.20/Stream`).
 2. In `rpi_src/docker/docker-compose.yml`, remove `--video-file /app/videos/sample_video.mp4` from the `ai_pipeline` command (optionally keep `--enable-rtsp` to re-stream annotated output).
 3. Do not start the `sim` profile if you do not need the simulated camera.
 
 ## Useful commands
-
 ```bash
 # Logs of all services / single service
 docker compose -f rpi_src/docker/docker-compose.yml --env-file .env logs -f
@@ -224,7 +320,6 @@ docker compose -f rpi_src/docker/docker-compose.yml --env-file .env --profile ha
 ```
 
 ## Troubleshooting
-
 | Problem | Cause / fix |
 |---|---|
 | `DB_USER is missing in .env` | Variable is missing in `.env`, or `--env-file .env` was omitted. |
@@ -234,13 +329,12 @@ docker compose -f rpi_src/docker/docker-compose.yml --env-file .env --profile ha
 | `Connection refused` on port `8554` | `detection_pipeline` finished `sample_video.mp4` (`EOS`, ~4:16) and exited because there is no `restart` policy yet, or stopped on error. Check `docker ps -a` and `docker logs detection_pipeline`. |
 | `Could not find codec parameters ... unspecified size` / `End of file` | Second or mid-stream RTSP client joined without SPS/PPS or keyframe. Use `-rtsp_transport tcp -analyzeduration 15000000 -probesize 15000000`, recreate `ai_pipeline`, or add `key-int-max=30`, `config-interval=1`, and `set_shared(True)` in the pipeline RTSP server. |
 | `Connection error: timed out` in `detection_pipeline` | MQTT broker not running (`--profile bundled-mqtt` not enabled) or `ai_pipeline` (`network_mode: host`) points to Docker DNS name `mqtt` instead of `127.0.0.1`. |
-| `COPY models/yolov8m.hef ... not found` | Place `yolov8m.hef` in `models/` at the repository root and check `.dockerignore`. |
+| `curl` / `sha256sum` fails while fetching `yolov8m.hef` | Build host has no internet access or the remote Model Zoo URL changed. Check network connectivity or override `HAILO_MODEL_URL` / `HAILO_MODEL_SHA256` via `--build-arg`. |
 | Native `systemd` conflict | Stop/disable `database_mqtt.service`, `detection_pipeline.service`, and `api.service` on the RPi host. |
 | Changed `DB_PASSWORD`, login fails | Old credentials remain in `postgres_data`. Recreate volume with `down -v`. |
 | `.Xauthority` error on headless host | Create `~/.Xauthority` (`touch ~/.Xauthority`) or comment out the `.Xauthority` volume in `ai_pipeline`. |
 
 ## Folder layout
-
 ```text
 Bachelor_Thesis/
 ├── .env                                    # local environment variables (not in git)

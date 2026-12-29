@@ -13,6 +13,7 @@ This script demonstrates object detection and tracking using:
 - Video recording mode for video analysis with statistics generation
 """
 import os
+from pathlib import Path
 os.environ["GST_PLUGIN_PATH"] = ""
 os.environ["GST_PLUGIN_SYSTEM_PATH"] = "/usr/lib/aarch64-linux-gnu/gstreamer-1.0"
 import gi
@@ -281,7 +282,9 @@ class RTSPServer:
         Attaches the server to the main context
         """
         if self.server:
-            self.server.attach(None)
+            source_id = self.server.attach(None)
+            if source_id == 0:
+                print(f"[ERROR] Failed to attach RTSP server on port {self.port} (port may already be in use)")
 
 class HailoTrackerPipeline:
     """
@@ -380,9 +383,15 @@ class HailoTrackerPipeline:
                 "! videocrop top=80 left=200 right=440 bottom=0 "  # Crop to bottom-left 640x640, top=440 left=320 right=960 bottom=0 for fullhd
             )
         if self.model_name == "default_model":
-            hef_path = "/home/imang/hailo-rpi5-examples/resources/models/hailo8/yolov8m.hef"
+             default_hef = Path.home() / "hailo-rpi5-examples/resources/models/hailo8/yolov8m.hef"
+             hef_path = os.getenv("HAILO_MODEL_PATH", str(default_hef))
         else:
-            hef_path = f"/home/imang/AI_traffic_detection_hailo/{self.model_name}.hef"
+            custom_models_dir = Path(os.getenv("HAILO_MODELS_DIR", str(Path.home() / "AI_traffic_detection_hailo")))
+            hef_path = str(custom_models_dir / f"{self.model_name}.hef")
+        print(f"[INFO] Using HEF model: {hef_path}")
+        if not os.path.exists(hef_path):
+             print(f"[ERROR] HEF model file not found: {hef_path}")
+             return False
         pipeline_str += (
             "! videoscale "
             "! video/x-raw,width=640,height=640,format=RGB "
@@ -471,6 +480,7 @@ class HailoTrackerPipeline:
         self.bus.connect("message", self.on_message)
         # Set running flag to True
         self.running = True
+        return True
 
     def on_draw_polygon(self, overlay, context, timestamp, duration):
         width, height = 640, 640 
@@ -790,7 +800,8 @@ def main():
         model_name=args.model,
         enable_debug=args.debug,
     )
-    tracker.create_pipeline()
+    if not tracker.create_pipeline():
+        return 1
     tracker.start()
     return 0
 

@@ -100,6 +100,7 @@ services:
       - QT_X11_NO_MITSHM=1
       - PYTHONPATH=/app:/usr/lib/python3/dist-packages
       - LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu
+      - HAILO_MODEL_PATH=/app/hailo-rpi5-examples/resources/models/hailo8/yolov8m.hef
     devices:
       - "/dev/hailo0:/dev/hailo0"
     command: ["python3.11", "rpi_src/pipeline/DetectionWithGStreamer_pipeline.py", "--video-file", "/app/videos/sample_video.mp4", "--enable-rtsp", "--enable-mqtt"]
